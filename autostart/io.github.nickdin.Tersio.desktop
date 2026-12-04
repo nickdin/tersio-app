@@ -1,0 +1,48 @@
+[Desktop Entry]
+# Tersio's autostart entry. Installed into ~/.config/autostart by
+# ../install.sh, which is the only thing that fills in the Exec line
+# below -- the file kept in the repository carries a placeholder, because a
+# desktop entry needs an absolute path and the repository does not know where
+# it will be checked out.
+#
+# CHANGING A NON-COMMENT LINE BELOW (the icon, the command, ...)? First copy the
+# outgoing version, with its command line still reading @RUN_SH@, into autostart/earlier/ as a
+# new file. install.sh accepts an existing entry equal to the current template or
+# to any file kept there as its own and rewrites it; without the copy every
+# machine installed with the outgoing version refuses the next ./install.sh as
+# "edited by hand" (GitHub issue #442).
+#
+# THE FILE NAME IS LOAD-BEARING. systemd's XDG autostart generator turns
+# <name>.desktop into the unit app-<name>@autostart.service, and the desktop
+# reads a program's identity back out of that unit name. So this file's name is
+# what decides which component ~/.config/kglobalshortcutsrc files Tersio's
+# three global shortcuts under. Rename it and the shortcuts register under a
+# new component while the old one keeps the keys, the portal reports a success
+# it did not deliver, and every hotkey is silently dead -- GitHub issue #5, and
+# tersio/identity.py has the measurement. tests/test_autostart.py does the
+# arithmetic so a drift goes red before anybody logs in.
+#
+# WHICH PROCESS THE DESKTOP TRACKS: this one, and started from here Tersio is
+# one process. That is a consequence of the name above rather than a
+# coincidence. Since GitHub issue #58 Tersio re-launches itself into a systemd
+# scope of its own whenever the identity it was given is not its own, and then
+# it is two processes -- a parent waiting behind a scoped child, where killing
+# the parent does not kill the child. Started from this entry the identity is
+# already io.github.nickdin.Tersio, so tersio/identity.py keeps it and starts
+# no child at all. The unit's main PID is therefore the whole of Tersio, and
+# `systemctl --user stop app-io.github.nickdin.Tersio@autostart.service` stops
+# all of it.
+#
+# HOW TO STOP TERSIO: Quit, from the tray icon's menu. That is the shutdown the
+# daemon already has -- it releases the shortcuts, the portal session and the
+# microphone (tersio/daemon.py). The systemctl line above is the blunt way and
+# it skips that tidying.
+Type=Application
+Name=Tersio
+GenericName=Dictation
+Comment=Dictate into any field with a global hotkey
+Exec=@RUN_SH@
+Icon=io.github.nickdin.Tersio
+Terminal=false
+StartupNotify=false
+X-GNOME-Autostart-enabled=true

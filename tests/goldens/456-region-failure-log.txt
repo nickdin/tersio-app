@@ -1,0 +1,1 @@
+ERROR: the sign could not be limited to its plate for clicks, so its transparent margin takes them too: RuntimeError: no region for you

@@ -1,0 +1,4 @@
+bindd = SUPER, D, Tersio: Dictate with Tersio [io.github.nickdin.Tersio:tersio-dictate], global, io.github.nickdin.Tersio:tersio-dictate
+bindd = CTRL, SPACE, Tersio: Dictate with Tersio - no cleanup [io.github.nickdin.Tersio:tersio-dictate-raw], global, io.github.nickdin.Tersio:tersio-dictate-raw
+bindd = CTRL ALT, B, Tersio: Mark the last Tersio dictation as wrong [io.github.nickdin.Tersio:tersio-mark-wrong], global, io.github.nickdin.Tersio:tersio-mark-wrong
+bindd = CTRL ALT, D, Tersio: Dictate with Tersio - translated to English [io.github.nickdin.Tersio:tersio-translate], global, io.github.nickdin.Tersio:tersio-translate

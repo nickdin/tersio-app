@@ -1,0 +1,2 @@
+output_guard:length_explosion -- output 9 chars is 3.0x input 3 chars (threshold 2.5x, freedom=0)
+output_guard:length_explosion -- output 14 chars is 2.8x input 5 chars (threshold 2.5x, freedom=0)

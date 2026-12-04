@@ -1,0 +1,14 @@
+# The entry releases up to #404 wrote (the template at 176bb6a^, Icon=audio-input-microphone).
+# Kept as data: ../../install.sh accepts an existing entry equal to this one, comment
+# lines aside and @RUN_SH@ filled in as for the current template, as its own
+# and brings it up to date. Do not edit; add a new file when the template changes.
+[Desktop Entry]
+Type=Application
+Name=Tersio
+GenericName=Dictation
+Comment=Dictate into any field with a global hotkey
+Exec=@RUN_SH@
+Icon=audio-input-microphone
+Terminal=false
+StartupNotify=false
+X-GNOME-Autostart-enabled=true

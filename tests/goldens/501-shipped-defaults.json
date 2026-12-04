@@ -1,0 +1,31 @@
+{
+  "cleanup_provider": "anthropic",
+  "cleanup_address": "",
+  "cleanup_model": "claude-haiku-4-5",
+  "cleanup_timeout": 15.0,
+  "whisper_model_detecting": "Systran/faster-whisper-small",
+  "whisper_model_swedish": "KBLab/kb-whisper-small",
+  "allowed_languages": [],
+  "hotkey_cleaned": "LOGO+D",
+  "hotkey_raw": "CTRL+SPACE",
+  "hotkey_mark_wrong": "CTRL+ALT+B",
+  "hotkey_translate": "CTRL+ALT+D",
+  "paste_into_focused_window": false,
+  "sounds": true,
+  "sample_rate": 16000,
+  "input_device_name": "",
+  "profiles": [
+    {
+      "name": "Standard",
+      "polish": 1,
+      "written_language": 1,
+      "freedom": 0,
+      "structure": 0,
+      "emoji": 0,
+      "addition_swedish": "",
+      "addition_english": "",
+      "id": null
+    }
+  ],
+  "active_profile": "Standard"
+}

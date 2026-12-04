@@ -1,0 +1,12 @@
+# Messages printed by pacman after Tersio's package is installed or upgraded.
+# Nothing here starts, stops or restarts Tersio: an update never reaches into a
+# logged-in session (docs/adr/0013-…), and a package cannot store a key or
+# download models for a user, which is what `tersio install` does.
+
+post_install() {
+    echo "Tersio is installed. Run: tersio install"
+}
+
+post_upgrade() {
+    echo "Tersio was upgraded. Restart Tersio for the new version."
+}

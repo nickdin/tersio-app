@@ -1,0 +1,26 @@
+pkgbase = tersio
+	pkgdesc = System-wide Swedish dictation for Linux Wayland desktops, with a hotkey and a box for the text
+	pkgver = 0.1.0
+	pkgrel = 1
+	url = https://github.com/nickdin/tersio-app
+	install = tersio.install
+	arch = x86_64
+	license = MIT
+	makedepends = python-pip
+	makedepends = python-gobject
+	makedepends = python-cairo
+	depends = python
+	depends = python-gobject
+	depends = python-cairo
+	depends = gtk4-layer-shell
+	depends = wl-clipboard
+	depends = portaudio
+	options = !strip
+	source = tersio-0.1.0.tar.gz::https://github.com/nickdin/tersio-app/archive/refs/tags/v0.1.0.tar.gz
+	source = tersio.install
+	source = io.github.nickdin.Tersio.desktop
+	sha256sums = 0000000000000000000000000000000000000000000000000000000000000000
+	sha256sums = SKIP
+	sha256sums = SKIP
+
+pkgname = tersio

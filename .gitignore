@@ -1,0 +1,52 @@
+__pycache__/
+*.pyc
+.venv/
+venv/
+# An environment ./install.sh moved aside after a system Python upgrade
+# (.venv.python3.14/): kept for the user to delete, hundreds of MB, and the kind
+# of folder a broad `git add` would sweep into a commit (issue #340).
+.venv.python*/
+*.log
+.pytest_cache/
+
+# Runtime config. It holds no API key — Tersio has no key field at all: the key
+# lives in the desktop secret store. On the anthropic and openrouter roads that
+# road's variable in the environment (ANTHROPIC_API_KEY, OPENROUTER_API_KEY)
+# wins over the store; the own-server road reads its password from the store
+# only. The file also does not live here: the real one is
+# ~/.config/tersio/config.json. This stays as a guard, because a stray copy in
+# the working tree is personal settings and is the kind of file a broad `git add`
+# sweeps up.
+config.json
+config.json.corrupt
+
+# An older Tersio kept references to the key in ~/.config/tersio/secrets.env.
+# Nothing reads it now, but such a file may still exist, and a copy here would
+# publish ids, so the entry stays as a guard.
+secrets.env
+
+# The desktop's restore token. Anything holding it can take the keyboard
+# silently, so it is a credential, not a setting — see docs/wayland-input.md.
+restore-token.txt
+
+# Phase 3's model comparison. `clips/` is Nicklas's own voice; `bench/` holds
+# every candidate model's transcription of it. Both are personal dictation and
+# neither belongs in a repository.
+clips/
+bench/
+
+# Whisper model cache
+models/
+*.bin
+*.ct2
+.cache/
+
+# Dikta's business-model document, kept here for reference after Dikta's working
+# copy was removed from this machine on 2026-08-22. It was gitignored in Dikta
+# for the same reason it is gitignored here: it is unpublished strategy, and the
+# file's own opening paragraph says so.
+docs/dikta-business-model.md
+
+# Vocabulary-measurement output (issue #1): transcriptions of the operator's
+# own voice, same privacy class as bench/ and clips/.
+bench-vocab/

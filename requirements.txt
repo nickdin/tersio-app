@@ -1,0 +1,49 @@
+# Tersio — dependencies
+# Install: .venv/bin/pip install -r requirements.txt
+# Python 3.11+
+
+# Talks to the desktop over D-Bus: the global hotkey, the permission to type
+# into another window, the tray icon, the single-instance lock, and — since
+# GitHub issue #95 — the secret store the cleanup API key lives in.
+# Measured working here: 5.0.22.
+dbus-fast>=5.0.0
+
+# Speech to text, running entirely on this machine's CPU. Pulls ctranslate2,
+# onnxruntime and tokenizers with it — roughly 400 MB installed, and the model
+# itself downloads separately to ~/.cache on first use.
+# Measured working here: 1.2.1.
+faster-whisper>=1.0.0
+
+# The cleanup call to Anthropic's Messages API. Only the finished text is sent;
+# audio never leaves the machine. The key comes from the environment or from
+# the desktop secret store (`./run.sh setup`), never from a file in this repo.
+# Measured working here: 0.124.0.
+anthropic>=0.40.0
+
+# The HTTP client the OpenRouter cleanup path posts with. Listed explicitly
+# even though the anthropic SDK pulls it in as well: `tersio/cleanup.py` calls
+# it directly, and a direct dependency arriving by accident is one an unrelated
+# upgrade can take away. Measured working here: 0.28.1.
+httpx>=0.28.0
+
+# The microphone. Needs the system package `libportaudio2`, which pip cannot
+# install for you — `sudo apt install libportaudio2` if a recording fails at
+# the open.  Measured working here: 0.5.6.
+sounddevice>=0.4.6
+
+# Arrays, which is how audio travels between the microphone and Whisper.
+# Measured working here: 2.5.2.
+numpy>=1.26.0
+
+# FFmpeg's resampler, which is how a recording made at the microphone's own
+# rate becomes the 16 kHz Whisper needs (`tersio/resample.py`, GitHub issue #6).
+# Listed explicitly even though faster-whisper pulls it in as well, for the
+# reason httpx is above: a direct dependency arriving by accident is one an
+# unrelated upgrade can take away. Measured working here: 18.1.0.
+av>=11
+
+# The test runner. Kept here rather than in a file of its own because there is
+# one environment and one command (`.venv/bin/python -m pytest`); a second
+# requirements file would be more bookkeeping than it saves.
+# Measured working here: 9.1.1.
+pytest>=8.0.0

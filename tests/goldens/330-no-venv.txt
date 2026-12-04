@@ -1,0 +1,4 @@
+exit: 1
+ERROR: no virtual environment at <repo>/.venv/bin/python — nothing was run.
+
+    "<repo>/install.sh"

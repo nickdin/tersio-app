@@ -1,0 +1,205 @@
+[
+ {
+  "stamp": "2026-09-30T12:00:01.000+00:00",
+  "when": "2026-09-30T12:00:01+00:00",
+  "language": "sv",
+  "mode": "cleaned",
+  "model": "some-model",
+  "profile": "standard",
+  "profile_id": null,
+  "additions": [
+   "",
+   ""
+  ],
+  "dials": [
+   "3",
+   "3",
+   "3",
+   "3",
+   "false"
+  ],
+  "outcome": "boxed_cleaned",
+  "verdict": "copied",
+  "quiet": false,
+  "raw_text": "raw",
+  "cleaned_text": "cleaned",
+  "edited_text": null,
+  "audio_path": "20260930T120001.000+0000.wav",
+  "target_language": null,
+  "late": false
+ },
+ {
+  "stamp": "2026-09-29T12:00:02.000+00:00",
+  "when": "2026-09-29T12:00:02+00:00",
+  "language": "en",
+  "mode": "cleaned",
+  "model": "some-model",
+  "profile": "standard",
+  "profile_id": null,
+  "additions": [
+   "",
+   ""
+  ],
+  "dials": [
+   "3",
+   "3",
+   "3",
+   "3",
+   "false"
+  ],
+  "outcome": "boxed_cleaned",
+  "verdict": "edited",
+  "quiet": false,
+  "raw_text": "raw",
+  "cleaned_text": "cleaned",
+  "edited_text": "edited",
+  "audio_path": "20260929T120002.000+0000.wav",
+  "target_language": null,
+  "late": false
+ },
+ {
+  "stamp": "2026-09-28T12:00:03.000+00:00",
+  "when": "2026-09-28T12:00:03+00:00",
+  "language": "sv",
+  "mode": "cleaned",
+  "model": "some-model",
+  "profile": "formal",
+  "profile_id": null,
+  "additions": [
+   "skriv kort",
+   ""
+  ],
+  "dials": [
+   "5",
+   "3",
+   "3",
+   "3",
+   "false"
+  ],
+  "outcome": "boxed_cleaned",
+  "verdict": "wrong",
+  "quiet": false,
+  "raw_text": "raw",
+  "cleaned_text": "cleaned",
+  "edited_text": null,
+  "audio_path": "20260928T120003.000+0000.wav",
+  "target_language": null,
+  "late": false
+ },
+ {
+  "stamp": "2026-09-27T12:00:04.000+00:00",
+  "when": "2026-09-27T12:00:04+00:00",
+  "language": "sv",
+  "mode": "raw",
+  "model": "raw mode, no cleanup",
+  "profile": "standard",
+  "profile_id": null,
+  "additions": [
+   "",
+   ""
+  ],
+  "dials": [
+   "3",
+   "3",
+   "3",
+   "3",
+   "false"
+  ],
+  "outcome": "boxed_cleaned",
+  "verdict": "unjudged",
+  "quiet": false,
+  "raw_text": "raw",
+  "cleaned_text": "cleaned",
+  "edited_text": null,
+  "audio_path": "20260927T120004.000+0000.wav",
+  "target_language": null,
+  "late": false
+ },
+ {
+  "stamp": "2026-09-26T12:00:05.000+00:00",
+  "when": "2026-09-26T12:00:05+00:00",
+  "language": "sv",
+  "mode": "cleaned",
+  "model": "some-model",
+  "profile": "standard",
+  "profile_id": null,
+  "additions": [
+   "",
+   ""
+  ],
+  "dials": [
+   "3",
+   "3",
+   "3",
+   "3",
+   "false"
+  ],
+  "outcome": "pasted_cleaned",
+  "verdict": "never_shown",
+  "quiet": false,
+  "raw_text": "raw",
+  "cleaned_text": "cleaned",
+  "edited_text": null,
+  "audio_path": "20260926T120005.000+0000.wav",
+  "target_language": null,
+  "late": false
+ },
+ {
+  "stamp": "2026-09-25T12:00:06.000+00:00",
+  "when": "2026-09-25T12:00:06+00:00",
+  "language": "sv",
+  "mode": "cleaned",
+  "model": "some-model",
+  "profile": "standard",
+  "profile_id": null,
+  "additions": [
+   "",
+   ""
+  ],
+  "dials": [
+   "3",
+   "3",
+   "3",
+   "3",
+   "false"
+  ],
+  "outcome": "boxed_cleaned",
+  "verdict": null,
+  "quiet": false,
+  "raw_text": "raw",
+  "cleaned_text": "cleaned",
+  "edited_text": null,
+  "audio_path": "20260925T120006.000+0000.wav",
+  "target_language": null,
+  "late": false
+ },
+ {
+  "stamp": "2026-09-24T12:00:07.000+00:00",
+  "when": "2026-09-24T12:00:07+00:00",
+  "language": "sv",
+  "mode": "cleaned",
+  "model": "some-model",
+  "profile": "standard",
+  "profile_id": null,
+  "additions": [
+   "",
+   ""
+  ],
+  "dials": [
+   "3",
+   "3",
+   "3",
+   "3",
+   "false"
+  ],
+  "outcome": "empty",
+  "verdict": null,
+  "quiet": true,
+  "raw_text": "raw",
+  "cleaned_text": "cleaned",
+  "edited_text": null,
+  "audio_path": "20260924T120007.000+0000.wav",
+  "target_language": null,
+  "late": false
+ }
+]

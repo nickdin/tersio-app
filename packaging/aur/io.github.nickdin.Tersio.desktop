@@ -1,0 +1,14 @@
+[Desktop Entry]
+# The application entry the Arch package installs system-wide, so the desktop and
+# the hotkey portal find Tersio's identity (its file name) and its icon.
+# It is not an autostart entry: nothing in the system's autostart folder starts
+# Tersio for every user. `tersio install` writes the per-user entries.
+# THE FILE NAME IS LOAD-BEARING and is Tersio's one identity (tersio/identity.py).
+Type=Application
+Name=Tersio
+GenericName=Dictation
+Comment=Dictate into any field with a global hotkey
+Exec=tersio
+Icon=io.github.nickdin.Tersio
+Terminal=false
+StartupNotify=false

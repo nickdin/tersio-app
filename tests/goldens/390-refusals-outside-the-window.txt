@@ -1,0 +1,132 @@
+== dials
+save returned: False
+notice: config.json changed on disk since this window read it, so nothing was written. Reload shows the file as it is now and drops any unsaved edits.
+offer_reload: True
+dirty: True
+file untouched: True
+{
+    "cleanup_model": "claude-haiku-4-5",
+    "sounds": true,
+    "profiles": [
+        {
+            "name": "Standard",
+            "polish": 1,
+            "written_language": 1,
+            "freedom": 0,
+            "structure": 0,
+            "emoji": 0,
+            "addition_swedish": "",
+            "addition_english": ""
+        },
+        {
+            "name": "Formell",
+            "polish": 2,
+            "written_language": 3,
+            "freedom": 2,
+            "structure": 1,
+            "emoji": 2,
+            "addition_swedish": "Stava det Tersio.",
+            "addition_english": "Spell it Tersio."
+        },
+        {
+            "name": "Kort",
+            "polish": 2,
+            "written_language": 3,
+            "freedom": 2,
+            "structure": 1,
+            "emoji": 0,
+            "addition_swedish": "Stava det Tersio.",
+            "addition_english": "Spell it Tersio."
+        }
+    ],
+    "active_profile": "Formell"
+}
+
+== additions
+save returned: False
+notice: config.json changed on disk since this window read it, so nothing was written. Reload shows the file as it is now and drops any unsaved edits.
+offer_reload: True
+dirty: True
+file untouched: True
+{
+    "cleanup_model": "claude-haiku-4-5",
+    "sounds": true,
+    "profiles": [
+        {
+            "name": "Standard",
+            "polish": 1,
+            "written_language": 1,
+            "freedom": 0,
+            "structure": 0,
+            "emoji": 0,
+            "addition_swedish": "",
+            "addition_english": ""
+        },
+        {
+            "name": "Formell",
+            "polish": 2,
+            "written_language": 3,
+            "freedom": 2,
+            "structure": 1,
+            "emoji": 0,
+            "addition_swedish": "Skrivet för hand i filen.",
+            "addition_english": "Spell it Tersio."
+        },
+        {
+            "name": "Kort",
+            "polish": 2,
+            "written_language": 3,
+            "freedom": 2,
+            "structure": 1,
+            "emoji": 0,
+            "addition_swedish": "Stava det Tersio.",
+            "addition_english": "Spell it Tersio."
+        }
+    ],
+    "active_profile": "Formell"
+}
+
+== cleanup engine
+save returned: False
+notice: config.json changed on disk since this window read it, so nothing was written. Reload shows the file as it is now and drops any unsaved edits.
+offer_reload: True
+dirty: True
+file untouched: True
+{
+    "cleanup_model": "claude-haiku-4-5",
+    "sounds": true,
+    "profiles": [
+        {
+            "name": "Standard",
+            "polish": 1,
+            "written_language": 1,
+            "freedom": 0,
+            "structure": 0,
+            "emoji": 0,
+            "addition_swedish": "",
+            "addition_english": ""
+        },
+        {
+            "name": "Formell",
+            "polish": 2,
+            "written_language": 3,
+            "freedom": 2,
+            "structure": 1,
+            "emoji": 0,
+            "addition_swedish": "Stava det Tersio.",
+            "addition_english": "Spell it Tersio."
+        },
+        {
+            "name": "Kort",
+            "polish": 2,
+            "written_language": 3,
+            "freedom": 2,
+            "structure": 1,
+            "emoji": 0,
+            "addition_swedish": "Stava det Tersio.",
+            "addition_english": "Spell it Tersio."
+        }
+    ],
+    "active_profile": "Formell",
+    "cleanup_provider": "openrouter"
+}

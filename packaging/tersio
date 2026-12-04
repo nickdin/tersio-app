@@ -1,0 +1,66 @@
+#!/usr/bin/env bash
+# The `tersio` command: what the Arch package installs as /usr/bin/tersio.
+#
+#     tersio                      # the hotkey program
+#     tersio setup                # choose the cleanup engine, store its key
+#     tersio clean "text"         # clean one piece of text
+#     tersio prompt ...           # print the cleanup prompt as sent
+#     tersio install              # the once-per-user step after installing the package
+#     tersio install --force      # replace a login entry another road wrote
+#     tersio install --remove     # undo the login entry, the registration, the secrets
+#
+# GitHub issue #468, docs/adr/0013-… . The command runs Tersio from the package's
+# own sealed copy -- the libraries requirements.txt names, never Arch's shared
+# ones -- and holds no logic of its own. It names where the sealed copy is and
+# hands over to the two scripts a clone already uses, so the two roads share one
+# copy of every step: run.sh checks that the environment still runs (the detection
+# issue #330 added) and starts Tersio, install.sh does the per-user install.
+# docs/package.md says where each of those files sits.
+#
+# The sealed copy breaks about once a year, when Arch moves to a new Python. The
+# check is run.sh's, and it fails loudly: a card on the desktop and a line on the
+# terminal, both naming `yay -S tersio`. It runs before ANYTHING else, `tersio
+# install` included (but not `--remove` or `--print`, issue #479), so a broken copy
+# is never half-installed over.
+set -euo pipefail
+
+# Where the package put its files. TERSIO_LIB_DIR moves it, which is how the tests
+# build a pretend package folder; nothing in a normal session sets it.
+LIB="${TERSIO_LIB_DIR:-/usr/lib/tersio}"
+APP="$LIB/app"
+REBUILD_COMMAND="yay -S tersio"
+
+if [ ! -f "$APP/run.sh" ] || [ ! -f "$APP/install.sh" ]; then
+    echo "ERROR: Tersio's program is not at $APP — nothing was run. Run $REBUILD_COMMAND to put it back." >&2
+    exit 1
+fi
+
+# The three words run.sh and install.sh read to take the package road (see the
+# top of each). Exported for the child, not for the user's shell.
+export TERSIO_SEALED_ENVIRONMENT="$LIB/venv"
+export TERSIO_REBUILD_COMMAND="$REBUILD_COMMAND"
+
+if [ "${1-}" = "install" ]; then
+    shift
+    # The question first, asked of the same code that guards a start. TERSIO_CHECK_ONLY
+    # makes run.sh stop with the answer instead of starting Tersio; a stale copy has
+    # already said so on the terminal and on the desktop by the time this fails.
+    # Not for a removal or a print (issue #479): neither installs over anything, and
+    # install.sh's --remove works without an environment, which is the very case a
+    # stale copy is. install.sh decides there, as it does on the script road.
+    needs_working_copy=1
+    for argument in "$@"; do
+        case "$argument" in --remove|--print) needs_working_copy=0 ;; esac
+    done
+    if [ "$needs_working_copy" = "1" ]; then
+        TERSIO_CHECK_ONLY=1 bash "$APP/run.sh" || exit "$?"
+    fi
+    # Absolute, so the setup and the first start install.sh makes run this very
+    # command whatever the user's PATH holds.
+    TERSIO_COMMAND="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/$(basename "${BASH_SOURCE[0]}")"
+    export TERSIO_COMMAND
+    cd "$APP"
+    exec bash "$APP/install.sh" "$@"
+fi
+
+exec bash "$APP/run.sh" "$@"

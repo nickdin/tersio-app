@@ -1,0 +1,4 @@
+warning: the microphone (system default) delivered nothing but exact zeros for the last 24000 sample(s) — it was unplugged or unlinked while recording; keeping the 16001 sample(s) before that
+samples kept: 16001
+microphone_lost_after_s: 1.0000625
+box caution: ⚠ The microphone disappeared — this dictation is cut short after 1.0 s

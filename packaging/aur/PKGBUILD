@@ -1,0 +1,144 @@
+# Maintainer: nickdin (the AUR account of that name)
+#
+# The Arch package for Tersio, GitHub issue #469, docs/adr/0013-… . Where each file
+# goes is docs/package.md, and tersio/road.py is the one place that reads that
+# layout back: change a location here and there, and in docs/package.md.
+#
+# The package carries its own SEALED COPY of the libraries requirements.txt names,
+# built here, and never Arch's shared Python packages (ADR-0013). Only `gi` and
+# `cairo`, the GTK bindings, come from Arch and are linked in, as ./install.sh does.
+# Nothing here starts, stops or restarts Tersio (tersio.install says what to do).
+#
+# A release is not finished until this file names its tag. The release rulebook,
+# docs/releasing.md, does not carry that step yet: #470 writes it. The step is:
+# raise pkgver, reset pkgrel to 1, run `updpkgsums`, regenerate .SRCINFO with
+# `makepkg --printsrcinfo > .SRCINFO`, and delete the `_unreleased` line below.
+
+pkgname=tersio
+pkgver=0.1.0
+pkgrel=1
+pkgdesc='System-wide Swedish dictation for Linux Wayland desktops, with a hotkey and a box for the text'
+arch=('x86_64')
+url='https://github.com/nickdin/tersio-app'
+license=('MIT')
+# The system's own packages: the sign and the box draw with GTK (python-gobject,
+# python-cairo, gtk4-layer-shell), the microphone is portaudio, text goes to the
+# clipboard with wl-clipboard. python is the interpreter the sealed copy is built
+# with and then runs on; the libraries requirements.txt names are NOT Arch's.
+depends=('python' 'python-gobject' 'python-cairo' 'gtk4-layer-shell' 'wl-clipboard' 'portaudio')
+# build() imports gi and cairo to find where to link them from, so they are needed
+# to build as well; python-pip is needed to fill the sealed copy.
+makedepends=('python-pip' 'python-gobject' 'python-cairo')
+install=tersio.install
+options=('!strip')
+source=("$pkgname-$pkgver.tar.gz::$url/archive/refs/tags/v$pkgver.tar.gz"
+        'tersio.install'
+        'io.github.nickdin.Tersio.desktop')
+# PLACEHOLDER until the first release made for the package: `updpkgsums` pins the
+# tarball's real checksum (#470's release step runs it). While the checksum is a
+# placeholder this recipe cannot build, and says so: `_unreleased` is set, and the
+# recipe's test fails on a placeholder without it and on a real digest with it.
+_unreleased=yes
+sha256sums=('0000000000000000000000000000000000000000000000000000000000000000'
+            'SKIP'
+            'SKIP')
+
+_lib=/usr/lib/tersio
+_app_id=io.github.nickdin.Tersio
+
+# What an interpreter runs, as major.minor. The same query ./install.sh uses.
+_VERSION_QUERY='import sys; print("%d.%d" % sys.version_info[:2])'
+
+# requirements.txt without the test runner: pytest stays out of what the package
+# installs. $1 = the file, printed without its pytest line(s).
+_runtime_requirements() {
+    grep -Evi '^[[:space:]]*pytest([[:space:]]|[<>=!~;\[]|$)' "$1"
+}
+
+# Link the system's GTK bindings into the sealed copy, the rule ./install.sh step 3
+# follows: `gi` carries a module compiled for one Python version, so a link is
+# REFUSED, and the build fails, when the two interpreters differ.
+#   $1 the sealed copy's interpreter   $2 the system's python3   $3 the sealed
+#   copy's site-packages folder
+_link_gtk_bindings() {
+    local venv_python=$1 system_python=$2 site=$3 system_version venv_version name dir
+    system_version=$("$system_python" -c "$_VERSION_QUERY") || return 1
+    venv_version=$("$venv_python" -c "$_VERSION_QUERY") || return 1
+    if [ "$system_version" != "$venv_version" ]; then
+        echo "ERROR: the sealed copy runs Python $venv_version and the system's python3 is $system_version; the GTK bindings only load in Python $system_version, so they were not linked." >&2
+        return 1
+    fi
+    for name in gi cairo; do
+        if ! dir=$("$system_python" -c "import $name, os; print(os.path.dirname($name.__file__))" 2>&1); then
+            echo "ERROR: the system's python3 has no $name, so there was nothing to link: $(printf '%s\n' "$dir" | tail -n 1)" >&2
+            return 1
+        fi
+        if [ -e "$site/$name" ] || [ -L "$site/$name" ]; then
+            echo "ERROR: $site/$name already exists; the sealed copy must not carry its own $name." >&2
+            return 1
+        fi
+        ln -s "$dir" "$site/$name"
+    done
+}
+
+build() {
+    cd "$srcdir/tersio-app-$pkgver"
+    _runtime_requirements requirements.txt > "$srcdir/requirements-runtime.txt"
+    # Built under $srcdir and moved in package(): a virtual environment records its
+    # own path, which package() rewrites to the final one.
+    python -m venv "$srcdir/venv"
+    "$srcdir/venv/bin/pip" install --no-compile --no-cache-dir -r "$srcdir/requirements-runtime.txt"
+}
+
+package() {
+    local final="$_lib/venv" site
+    local venv="$pkgdir$final"
+
+    # The program: exactly the entries docs/package.md lists, nothing else.
+    cd "$srcdir/tersio-app-$pkgver"
+    install -d "$pkgdir$_lib/app/docs/design/assets/logos"
+    cp -a tersio autostart "$pkgdir$_lib/app/"
+    install -m755 run.sh install.sh "$pkgdir$_lib/app/"
+    install -m644 requirements.txt "$pkgdir$_lib/app/"
+    install -m644 docs/design/assets/logos/tersio-app-icon.svg \
+        "$pkgdir$_lib/app/docs/design/assets/logos/tersio-app-icon.svg"
+
+    # The command, the marker (its content is the version), the licence.
+    install -Dm755 packaging/tersio "$pkgdir/usr/bin/tersio"
+    printf '%s\n' "$pkgver" > "$pkgdir$_lib/PACKAGE"
+    install -Dm644 LICENSE "$pkgdir/usr/share/licenses/$pkgname/LICENSE"
+
+    # The icon and the desktop entry, where the desktop and the portal look them up.
+    install -Dm644 docs/design/assets/logos/tersio-app-icon.svg \
+        "$pkgdir/usr/share/icons/hicolor/scalable/apps/$_app_id.svg"
+    install -Dm644 "$srcdir/$_app_id.desktop" "$pkgdir/usr/share/applications/$_app_id.desktop"
+
+    # The sealed copy, moved to where it will live and told so.
+    cp -a "$srcdir/venv" "$venv"
+    # Every text file, site-packages included: a .pth file, a direct_url.json or a
+    # generated script there records the build folder as well. The check at the end
+    # of this function fails the build if a path is still left anywhere.
+    grep -rIl -e "$srcdir/venv" "$venv" 2>/dev/null |
+        xargs -r sed -i "s|$srcdir/venv|$final|g"
+    site=$("$venv/bin/python" -c 'import sysconfig; print(sysconfig.get_path("purelib"))')
+    # The links name the system's folders as they will be, and the interpreter in
+    # the package folder is a link to /usr/bin/python, which exists when the build runs.
+    _link_gtk_bindings "$venv/bin/python" /usr/bin/python3 "$site"
+    # Compiled here, once, because the sealed copy sits where a user cannot write
+    # the cache; -s strips the build folder so the paths read as the files will be
+    # found. A failure fails the build: nothing is swallowed.
+    "$venv/bin/python" -m compileall -q -s "$pkgdir" "$venv/lib"
+
+    # Nothing in the package may name the build folder. grep answers 0 when it finds
+    # one, 1 when it finds none and 2 when it could not look: only 1 passes.
+    local leftover status=0
+    leftover=$(grep -rIl -e "$srcdir" "$pkgdir") || status=$?
+    if [ "$status" -eq 0 ]; then
+        echo "ERROR: the build folder $srcdir is still named inside the package, in:" >&2
+        printf '%s\n' "$leftover" >&2
+        return 1
+    elif [ "$status" -ne 1 ]; then
+        echo "ERROR: could not search the package for the build folder (grep exited $status)." >&2
+        return 1
+    fi
+}

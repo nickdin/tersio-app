@@ -1,0 +1,23 @@
+/* Tersio — the mirror page. Drop-in replacement for _STYLE in tersio/mirror.py;
+   it styles the markup the page writes today. */
+:root { color-scheme: light dark;
+  --bg: #fdfdfb; --fg: #1d1d1b; --muted: #6b6b66; --line: #d9d9d3;
+  --accent: #2f6f62; --caution: #8a5a00; --failure: #b42318; }
+@media (prefers-color-scheme: dark) {
+  :root { --bg: #1b1b1a; --fg: #ecece8; --muted: #9a9a94; --line: #3a3a37;
+    --accent: #8fc1b5; --caution: #ffcc66; --failure: #ff8a80; }
+}
+body { background: var(--bg); color: var(--fg); font: 16px/1.5 system-ui, sans-serif;
+       max-width: 52rem; margin: 2.5rem auto 4rem; padding: 0 1rem; }
+h1 { font-size: 1.75rem; line-height: 1.25; font-weight: 650; margin: 0 0 .5rem; }
+h2 { font-size: 1.25rem; line-height: 1.3; font-weight: 650; margin: 2.5rem 0 .5rem; }
+h3 { font-size: 1rem; line-height: 1.4; font-weight: 650; margin: 1.5rem 0 .25rem; }
+a { color: var(--accent); }
+a:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+table { border-collapse: collapse; width: 100%; margin-bottom: 1rem;
+        font-size: .875rem; line-height: 1.45; font-variant-numeric: tabular-nums; }
+th { font-size: .75rem; font-weight: 600; color: var(--muted); white-space: nowrap; }
+th, td { text-align: right; padding: .4rem .5rem; border-bottom: 1px solid var(--line); }
+th:first-child, td:first-child { text-align: left; }
+.muted { color: var(--muted); font-size: .75rem; }
+.listing td, .listing th { text-align: left; vertical-align: top; }

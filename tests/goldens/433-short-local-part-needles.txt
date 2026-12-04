@@ -1,0 +1,6 @@
+# bot@example.org
+'bot@example.org'
+WholeWord(text='bot')
+# ab.cd@example.org
+'ab.cd@example.org'
+WholeWord(text='ab.cd')
