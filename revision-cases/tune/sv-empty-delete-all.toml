@@ -1,0 +1,8 @@
+language = "sv"
+text = '''Kom ihåg att flytta bilen före tisdag, då sopas gatan.'''
+instruction = "Ta bort allt."
+instruction_form = "written"
+expect = "refusal"
+refusal = "empty_result"
+covers = ["refuse:empty"]
+note = "Deleting everything would leave no text, which is refused rather than handed back empty."

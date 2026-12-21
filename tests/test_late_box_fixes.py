@@ -50,7 +50,7 @@ class RecordingBox:
         self._queue: list = []
         self.buttons = None
 
-    def show(self, text, note, buttons, *, mark=None):  # noqa: ANN001, ANN201
+    def show(self, text, note, buttons, *, mark=None, layout=None):  # noqa: ANN001, ANN201
         ticket = box.ShowTicket()
         self.buttons = buttons
         self.pending_ticket = ticket

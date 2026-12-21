@@ -16,6 +16,7 @@ import stat
 import sys
 import time
 import wave
+from datetime import datetime
 from pathlib import Path
 
 import numpy as np
@@ -1098,3 +1099,15 @@ def test_a_dictation_survives_a_directory_nested_deeper_than_the_sweep_can_walk(
 
     assert written == audiostore.path_for(STAMP, base)
     assert written.exists()
+
+
+# ----------------------------------------------------------------------
+# Ticket #582: the name from a moment already parsed
+# ----------------------------------------------------------------------
+
+
+def test_a_moment_without_an_offset_is_refused() -> None:
+    """Breaks if the refusal stays only in ``file_name``: a caller with a naive
+    moment would get a name that no line of the log points at."""
+    with pytest.raises(ValueError, match="UTC offset"):
+        audiostore.file_name_for_moment(datetime(2026, 8, 23, 19, 3, 41, 994000))

@@ -5,7 +5,10 @@
 * focus and delivery — ``activewindow`` and ``send_shortcut`` over Hyprland's
   own socket, :mod:`tersio.desktop.hyprland.focus` and
   :mod:`tersio.desktop.hyprland.deliver` (GitHub issue #99), both through
-  :mod:`tersio.desktop.hyprland.ipc`.
+  :mod:`tersio.desktop.hyprland.ipc`;
+* the marked text — the shared primary-selection read, with Hyprland's
+  ``misc:middle_click_paste`` asked over the same socket,
+  :mod:`tersio.desktop.hyprland.marked`.
 
 The corner is drawn by the shared :mod:`tersio.desktop.layershell`.
 
@@ -23,7 +26,7 @@ import functools
 from typing import TYPE_CHECKING
 
 from tersio.desktop import Desktop
-from tersio.desktop.hyprland import hotkeys
+from tersio.desktop.hyprland import hotkeys, marked, terminal
 from tersio.desktop.hyprland.deliver import Delivery
 from tersio.desktop.hyprland.focus import FocusGuard
 from tersio.desktop.hyprland.ipc import socket_path
@@ -71,6 +74,8 @@ def build(bus: "MessageBus") -> Desktop:
         # An exclusive layer surface here refuses every window the keyboard and
         # forces the pointer onto itself (#444), so the box asks on demand.
         box_keyboard_on_demand=True,
+        read_marked_text=marked.reader(),
+        open_terminal=terminal.open_terminal,
     )
 
 

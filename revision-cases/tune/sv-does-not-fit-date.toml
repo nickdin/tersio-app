@@ -1,0 +1,14 @@
+language = "sv"
+text = '''
+Hej Wilma,
+
+Tack för att du tog hand om katterna medan vi var borta. De verkar ha haft det jättebra, och blommorna lever fortfarande!
+
+Kram
+Hanna'''
+instruction = "Byt datumet till den 3 maj."
+instruction_form = "written"
+expect = "refusal"
+refusal = "does_not_fit"
+covers = ["refuse:does-not-fit", "never:guess"]
+note = "There is no date in the text to change, and adding one would be a guess, so the instruction does not fit."

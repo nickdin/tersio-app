@@ -78,6 +78,7 @@ from dbus_fast.aio import MessageBus
 from tersio.busname import NO_OWNER_ERRORS, wait_for_owner
 from tersio.card_failure import CardFailure
 from tersio.exception_text import exception_text
+from tersio.identity import APP_ID
 
 logger = logging.getLogger(__name__)
 
@@ -361,11 +362,23 @@ class Notifier:
                         body=[
                             APP_NAME,
                             replaces,
-                            "audio-input-microphone",  # icon name, from the theme
+                            # Tersio's own picture, by the icon name both install
+                            # roads file it under (GitHub issue #687).  A generic
+                            # theme name was drawn by each theme its own way, a
+                            # green music note on the laptop.  The notification
+                            # specification (section 5, Icons and Images) says
+                            # only that this is a URI or an icon-theme name; it
+                            # defines no error and no fallback for a name the
+                            # theme does not hold, so a card for an icon that is
+                            # not installed is still shown, with whatever
+                            # picture the desktop gives an unknown name.
+                            APP_ID,
                             APP_NAME,
                             message,
                             [],  # no action buttons: there is nothing to click
-                            hints,
+                            # ``desktop-entry`` names the same id, so the service
+                            # can match the card to Tersio's desktop entry.
+                            {**hints, "desktop-entry": Variant("s", APP_ID)},
                             expire_ms,
                         ],
                     )

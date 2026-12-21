@@ -47,9 +47,9 @@ class OrderedBox(FakeBox):
         super().__init__(**kwargs)
         self.events: list[str] = []
 
-    def show(self, text, note, buttons, *, mark=None):  # noqa: ANN001, ANN201
+    def show(self, text, note, buttons, *, mark=None, layout=None):  # noqa: ANN001, ANN201
         self.events.append("show")
-        return super().show(text, note, buttons, mark=mark)
+        return super().show(text, note, buttons, mark=mark, layout=layout)
 
     def hide(self) -> None:
         self.events.append("hide")
@@ -178,8 +178,8 @@ def test_a_close_refused_while_a_newer_show_is_in_flight_is_acted_on_when_that_s
 
         marker: Marker
 
-        def show(self, text, note, buttons, *, mark=None):  # noqa: ANN001, ANN201
-            confirm = super().show(text, note, buttons, mark=mark)
+        def show(self, text, note, buttons, *, mark=None, layout=None):  # noqa: ANN001, ANN201
+            confirm = super().show(text, note, buttons, mark=mark, layout=layout)
             if len(self.shown) < 2:
                 return confirm
 

@@ -35,15 +35,22 @@ someone else's window that fails visibly instead of hanging.
 """
 from __future__ import annotations
 
-import asyncio
 import logging
+import os
 import sys
+import traceback
+from typing import NoReturn
 
-from tersio.daemon import EXIT_FAILURE, EXIT_OK, run
 from tersio.identity import ensure_own_identity
 from tersio.logdestination import configure_logging
 
 logger = logging.getLogger("tersio")
+
+# The daemon's two of the same names, written out again here: importing them
+# would load the daemon for every subcommand and into the waiting parent of a
+# terminal start (GitHub issue #586).
+EXIT_OK = 0
+EXIT_FAILURE = 1
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -53,13 +60,12 @@ def main(argv: list[str] | None = None) -> int:
     argv = sys.argv[1:] if argv is None else argv
 
     if argv and argv[0] == "clean":
-        # Imported here rather than at module level so that a missing
-        # `anthropic` install cannot stop the hotkey path from running —
-        # `cleanup.py` defers that import too, so nothing reaches the SDK until
-        # a cleanup is actually attempted.  It buys nothing else: `daemon`
-        # above already imports `tersio.cleanup` and `tersio.config` eagerly,
-        # because building the Cleaner at startup is the API-key check.  This
-        # comment claimed otherwise until the Phase 5 review read it.
+        # Imported here rather than at module level, as every subcommand is
+        # and the daemon too: each road loads only what it runs.  A missing
+        # `anthropic` install stops no hotkey — `cleanup.py` imports it late:
+        # at the first cleanup, or in the running program on a background
+        # thread once it is ready (`load_anthropic_ahead`, GitHub issue #599),
+        # where a failure is one line in the log.
         from tersio.cleanup_cli import main as clean_main  # noqa: PLC0415
 
         return clean_main(argv[1:])
@@ -107,6 +113,12 @@ def main(argv: list[str] | None = None) -> int:
     # behind to say so.
     ensure_own_identity()
 
+    # Only now: the waiting parent never gets here, so it holds neither of
+    # these for as long as Tersio runs.
+    import asyncio  # noqa: PLC0415
+
+    from tersio.daemon import run  # noqa: PLC0415
+
     try:
         return asyncio.run(run())
     except KeyboardInterrupt:
@@ -114,5 +126,99 @@ def main(argv: list[str] | None = None) -> int:
         return EXIT_OK
 
 
+def _anthropic_still_loading() -> bool:
+    # Asked only of a module this run has already loaded: one that never was
+    # started no thread, and asking must not load it into a waiting parent.
+    cleanup = sys.modules.get("tersio.cleanup")
+    return cleanup is not None and cleanup.anthropic_still_loading()
+
+
+def _stop_the_drawing_thread() -> bool:
+    """Stop the thread that draws the surfaces; whether nothing is left running.
+
+    Asked only of a surface this run has already loaded, as
+    :func:`_anthropic_still_loading` is: a run that built no surface (a
+    subcommand, the waiting parent of a terminal start, a start with no display)
+    starts no GTK just to stop it.  Called after the daemon's run is over, so
+    after the daemon's whole teardown (``tersio.daemon._shut_down``): whatever that
+    closes on this thread is closed before the thread is.  A thread
+    that did not end in time, or a stop that raised, is said in one line and
+    answers ``False`` (GitHub issue #691).
+    """
+    desktop = sys.modules.get("tersio.desktop")
+    if desktop is None:
+        return True
+    try:
+        ended = desktop.stop_drawing_thread()
+    except Exception:  # noqa: BLE001 - said, and the quit still goes on
+        logger.exception("stopping the drawing thread failed")
+        return False
+    if not ended:
+        logger.error(
+            "the drawing thread did not end within its bound — ending without "
+            "the interpreter's shutdown, which could crash with it still running "
+            "(GitHub issue #691)"
+        )
+    return ended
+
+
+def _end_without_shutting_down(status: int) -> NoReturn:
+    """End the process with *status*, skipping the interpreter's own shutdown.
+
+    For two moments, when that shutdown can abort the process: while the
+    background import is still running (GitHub issue #604), and when the
+    drawing thread did not end within its bound (#691).  Tersio's teardown is
+    over by now.  Flushing the log and the two streams is done here because
+    nothing after this line will; what else is skipped is the closing of the
+    sound library, which the operating system does with the process.
+    """
+    try:
+        logging.shutdown()
+        for stream in (sys.stdout, sys.stderr):
+            if stream is not None:
+                stream.flush()
+    except Exception:  # noqa: BLE001 - said, and the exit still happens
+        traceback.print_exc()
+    finally:
+        os._exit(status)
+
+
+def run_program() -> NoReturn:
+    """:func:`main`, then the drawing thread's stop, then the process's end.
+
+    Only ``python -m tersio`` calls it.  Kept apart from :func:`main`, which
+    returns to whoever called it.
+
+    The process ends without the interpreter's shutdown (the road #604 built)
+    when the background import is still running or the drawing thread did not
+    end in time (#691), with the status it would otherwise have given; in every
+    other case it ends the ordinary way.  The thread is stopped on every road
+    out of :func:`main`, a return, ``SystemExit`` and an exception alike.
+    """
+    pending: BaseException | None = None
+    try:
+        status = main()
+    except SystemExit as stop:
+        pending = stop
+        if stop.code is None or isinstance(stop.code, int):
+            status = stop.code or EXIT_OK
+        else:
+            status = EXIT_FAILURE
+    except BaseException as error:  # noqa: BLE001 - raised again below
+        pending = error
+        status = EXIT_FAILURE
+    drawing_stopped = _stop_the_drawing_thread()
+    if _anthropic_still_loading() or not drawing_stopped:
+        if isinstance(pending, SystemExit):
+            if not (pending.code is None or isinstance(pending.code, int)):
+                print(pending.code, file=sys.stderr)
+        elif pending is not None:
+            sys.excepthook(type(pending), pending, pending.__traceback__)
+        _end_without_shutting_down(status)
+    if pending is not None:
+        raise pending
+    raise SystemExit(status)
+
+
 if __name__ == "__main__":
-    raise SystemExit(main())
+    run_program()

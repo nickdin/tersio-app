@@ -138,10 +138,26 @@ OPEN_WAIT_S = 10.0
 #: A row's label where the record has no answer.
 _UNKNOWN = "unknown"
 _RAW_MODEL = "raw mode, no cleanup"
+#: A revision's outcome and way of instruction, as the line writes them
+#: (:data:`tersio.revision.REVISED`, :data:`tersio.revision.BY_TYPED`); a test
+#: holds them equal, so the mirror need not import the revision.
+_REVISED = "revised"
+_TYPED = "typed"
+#: The column a pasted revision is counted in; no judgment word.
+_PASTED = "pasted"
+#: The column for a revised text that went to the clipboard; no judgment word.
+_CLIPBOARD = "clipboard"
 _DIALS_UNKNOWN = "dials unknown"
 
 #: The five dials' keys in a line's ``profile`` (:mod:`tersio.emplog`).
 _DIAL_NAMES = ("polish", "written_language", "freedom", "structure", "emoji")
+
+
+#: What :func:`read_record` takes a line with no ``kind`` to be: a dictation.
+#: emplog writes no ``kind`` on a dictation line, deliberately — 59 lines were
+#: written before judgments existed and cannot grow the field.  A sentinel, not
+#: a word, so that no ``kind`` a line could carry reads as a dictation.
+_DICTATION_KIND = object()
 
 
 class MirrorError(RuntimeError):
@@ -224,16 +240,78 @@ class Dictation:
         return self.outcome not in NOTHING_TO_JUDGE + NOT_DELIVERED
 
 
+@dataclass(frozen=True)
+class Revision:
+    """One revision line of the record (GitHub issue #638, spec #624), with the
+    judgment that came to it.  Never a dictation, and in none of their counts.
+
+    Every revision that reached the engine has one, a refusal or a failure
+    included; only :attr:`reached_the_user` ones can be judged.
+    """
+
+    stamp: str
+    when: datetime
+    #: One of :data:`tersio.revision.OUTCOMES`, as the line says it.
+    outcome: str
+    #: ``"spoken"`` or ``"typed"``.
+    instruction_by: str
+    #: The picked-up text, somebody else's as it may be.
+    text: str
+    #: The instruction as it was sent.
+    instruction: str
+    revised_text: str | None
+    model: str
+    #: Where the text came from, and the line it pointed at: the chain.
+    source: str
+    points_at: str | None
+    #: Where a spoken instruction's recording would be; ``""`` for a typed one.
+    audio_path: str
+    verdict: str | None = None
+    edited_text: str | None = None
+    late: bool = False
+    #: Whether the judgment that stands says the text was pasted over the
+    #: marking: its line's ``pasted`` is the JSON ``true``.
+    pasted: bool = False
+    #: The same for a text the clipboard took because its box could not be
+    #: drawn: the line's ``clipboard`` is the JSON ``true``.
+    clipboard: bool = False
+
+    @property
+    def reached_the_user(self) -> bool:
+        """Whether the revised text reached the user: it came back, and the
+        record either does not say it was never shown or says it was pasted or
+        put on the clipboard."""
+        return (
+            self.outcome == _REVISED
+            and self.revised_text is not None
+            and (
+                self.verdict != VERDICT_NEVER_SHOWN or self.pasted or self.clipboard
+            )
+        )
+
+
 @dataclass
 class Record:
     """What was read: the dictations in file order, and what was wrong with the file."""
 
     dictations: list[Dictation] = field(default_factory=list)
+    #: The revisions in file order, never among :attr:`dictations` (#638).
+    revisions: list[Revision] = field(default_factory=list)
     #: Sentences for the page's note, one per kind of damage.
     problems: list[str] = field(default_factory=list)
+    #: Lines that are neither a dictation nor a judgment, by their ``kind``
+    #: (GitHub issue #625).  Left out of every count, and not damage: a newer
+    #: Tersio may write kinds this reader does not read.
+    other_kinds: Counter[str] = field(default_factory=Counter)
     #: Set when the file could not be read at all; the page then says so
     #: instead of claiming the record is empty.
     unreadable: str | None = None
+
+    def notes(self) -> list[str]:
+        """Every sentence a reader of the record should be told: the damage in
+        :attr:`problems`, then the lines of another kind that were left out."""
+        left_out = left_out_note(self)
+        return self.problems + ([left_out] if left_out is not None else [])
 
 
 def read_record(path: Path) -> Record:
@@ -242,6 +320,12 @@ def read_record(path: Path) -> Record:
     A record that does not exist is an empty one — nothing has been dictated —
     and a record that cannot be read is a page that says why, because an empty
     page would tell the user their dictations are gone.
+
+    A line's ``kind`` decides what it is: none is a dictation, ``"verdict"`` a
+    judgment, ``"revision"`` a revision (:attr:`Record.revisions`, #638), any
+    other text a line of another kind, counted in
+    :attr:`Record.other_kinds` and never as a dictation (GitHub issue #625);
+    a ``kind`` that is not text is a damaged line.
     """
     record = Record()
     try:
@@ -259,12 +343,18 @@ def read_record(path: Path) -> Record:
     verdicts: dict[str, str] = {}
     edited_texts: dict[str, str | None] = {}
     late_flags: dict[str, bool] = {}
+    pasted_flags: dict[str, bool] = {}
+    clipboard_flags: dict[str, bool] = {}
     bad_lines = 0
     unknown_words: Counter[str] = Counter()
-    entries: list[tuple[str, dict]] = []
+    entries: list[tuple[str, datetime, dict]] = []
+    revision_entries: list[tuple[str, datetime, dict]] = []
     damaged_stamps: set[str] = set()  # so their verdicts are not also called orphans
+    other_stamps: set[str] = set()  # likewise for lines of another kind
 
-    for raw in text.splitlines():
+    # Not splitlines(): it also cuts at U+2028, U+2029 and U+0085, which emplog
+    # writes unescaped inside a text, and half a line does not parse.
+    for raw in text.split("\n"):
         if not raw.strip():
             continue
         try:
@@ -275,7 +365,8 @@ def read_record(path: Path) -> Record:
         if not isinstance(entry, dict):
             bad_lines += 1
             continue
-        if entry.get("kind") == "verdict":
+        kind = entry.get("kind", _DICTATION_KIND)
+        if kind == "verdict":
             target, word = entry.get("dictation"), entry.get("verdict")
             if not isinstance(target, str) or not isinstance(word, str):
                 bad_lines += 1
@@ -288,6 +379,24 @@ def read_record(path: Path) -> Record:
                 edited_texts[target] = edited
             # Only a real ``true`` is late; anything else reads as not late.
             late_flags[target] = entry.get("late") is True
+            pasted_flags[target] = entry.get("pasted") is True
+            clipboard_flags[target] = entry.get("clipboard") is True
+            continue
+        if kind not in (_DICTATION_KIND, emplog.KIND_REVISION):
+            # A line of another kind (one a newer Tersio writes) is not a
+            # dictation however much it looks like one: counted apart, never
+            # as damage.  Its stamp is one a judgment may point at.
+            stamp = entry.get("timestamp")
+            if not isinstance(kind, str):
+                bad_lines += 1
+                if isinstance(stamp, str):
+                    damaged_stamps.add(stamp)
+                continue
+            record.other_kinds[kind] += 1
+            # One with no stamp is still counted here; a judgment cannot name
+            # it, so one that tries is an orphan, as for a dictation line.
+            if isinstance(stamp, str):
+                other_stamps.add(stamp)
             continue
         stamp = entry.get("timestamp")
         if not isinstance(stamp, str):
@@ -302,15 +411,20 @@ def read_record(path: Path) -> Record:
             bad_lines += 1
             damaged_stamps.add(stamp)
             continue
-        entries.append((stamp, entry))
+        (entries if kind is _DICTATION_KIND else revision_entries).append(
+            (stamp, when, entry)
+        )
 
-    known = {stamp for stamp, _ in entries} | damaged_stamps
+    known = {stamp for stamp, _, _ in entries} | damaged_stamps | other_stamps
+    known |= {stamp for stamp, _, _ in revision_entries}
     orphans = sum(1 for target in verdicts if target not in known)
 
     # Beside the record it was handed, not audiostore.audio_dir(): the mirror
     # reads an arbitrary record path, and audio_dir() answers only for the live one.
-    audio_directory = path.parent / audiostore.AUDIO_DIRNAME
-    for stamp, entry in entries:
+    # Text once, then joined as text: a Path per dictation is a large part of
+    # what reading a long record costs.
+    audio_directory = str(path.parent / audiostore.AUDIO_DIRNAME)
+    for stamp, when, entry in entries:
         word = verdicts.get(stamp)
         if word is not None and word not in emplog.JUDGMENTS:
             unknown_words[word] += 1
@@ -320,7 +434,7 @@ def read_record(path: Path) -> Record:
         record.dictations.append(
             Dictation(
                 stamp=stamp,
-                when=_parse_time(stamp),
+                when=when,
                 language=_text(entry.get("language")) or _UNKNOWN,
                 mode=_text(entry.get("mode")) or _UNKNOWN,
                 model=_text(entry.get("cleanup_model")) or _RAW_MODEL,
@@ -337,9 +451,43 @@ def read_record(path: Path) -> Record:
                 raw_text=_optional_text(entry.get("raw_text")),
                 cleaned_text=_optional_text(entry.get("cleaned_text")),
                 edited_text=edited_texts.get(stamp),
-                audio_path=str(audiostore.path_for(stamp, audio_directory)),
+                audio_path=os.path.join(
+                    audio_directory, audiostore.file_name_for_moment(when)
+                ),
                 target_language=_optional_text(entry.get("target_language")),
                 late=late_flags.get(stamp, False),
+            )
+        )
+
+    unknown_revision_words: Counter[str] = Counter()
+    for stamp, when, entry in revision_entries:
+        word = verdicts.get(stamp)
+        if word is not None and word not in emplog.JUDGMENTS:
+            unknown_revision_words[word] += 1
+            word = VERDICT_UNJUDGED
+        spoken = entry.get("instruction_by") != _TYPED
+        record.revisions.append(
+            Revision(
+                stamp=stamp,
+                when=when,
+                outcome=_text(entry.get("outcome")) or _UNKNOWN,
+                instruction_by=_text(entry.get("instruction_by")) or _UNKNOWN,
+                text=_text(entry.get("text")),
+                instruction=_text(entry.get("instruction_sent")),
+                revised_text=_optional_text(entry.get("revised_text")),
+                model=_text(entry.get("cleanup_model")) or _UNKNOWN,
+                source=_text(entry.get("source")) or _UNKNOWN,
+                points_at=_optional_text(entry.get("points_at")),
+                audio_path=(
+                    os.path.join(audio_directory, audiostore.file_name_for_moment(when))
+                    if spoken
+                    else ""
+                ),
+                verdict=word,
+                edited_text=edited_texts.get(stamp),
+                late=late_flags.get(stamp, False),
+                pasted=pasted_flags.get(stamp, False),
+                clipboard=clipboard_flags.get(stamp, False),
             )
         )
 
@@ -352,6 +500,13 @@ def read_record(path: Path) -> Record:
         record.problems.append(
             f"{sum(unknown_words.values())} judgment(s) used a word this page does not "
             f"know ({named}); those dictations are counted as unjudged."
+        )
+    if unknown_revision_words:
+        named = ", ".join(f"“{w}”" for w in sorted(unknown_revision_words))
+        record.problems.append(
+            f"{sum(unknown_revision_words.values())} judgment(s) on a revision used a "
+            f"word this page does not know ({named}); those revisions are counted as "
+            f"unjudged."
         )
     if orphans:
         record.problems.append(
@@ -372,9 +527,17 @@ def _dials(profile: dict | None) -> tuple[str | None, ...]:
     """The five dials of a line's ``profile``; a missing one is never filled in."""
     stored = profile or {}
     return tuple(
-        json.dumps(stored[name], sort_keys=True) if name in stored else None
-        for name in _DIAL_NAMES
+        _json_text(stored[name]) if name in stored else None for name in _DIAL_NAMES
     )
+
+
+def _json_text(value: object) -> str:
+    """*value* as ``json.dumps(value, sort_keys=True)`` writes it, without the
+    cost of the call for a plain whole number.  ``type`` and not ``isinstance``:
+    ``True`` is an ``int`` too, and JSON writes it ``true``."""
+    if type(value) is int:
+        return str(value)
+    return json.dumps(value, sort_keys=True)
 
 
 def _optional_text(value: object) -> str | None:
@@ -706,6 +869,130 @@ def _section(section: Section, empty_line: str, listed: Sequence[Dictation] = ()
     return "".join(out)
 
 
+# --------------------------------------------------------------------------
+# The revisions' own section (#638, spec #624)
+# --------------------------------------------------------------------------
+
+#: Only on a page that has the section, so a record with no revision gives the
+#: page it gave before.  The texts keep their line breaks.
+_REVISION_STYLE = (
+    "<style>.revisions td:nth-child(n+4) { white-space: pre-wrap; "
+    "overflow-wrap: anywhere; }</style>"
+)
+
+#: The refusals' names, in the order they are listed.  *Nothing to change* is
+#: counted among them: nothing was changed and the user was told so.
+_REFUSAL_NAMES = {
+    "does_not_fit": "does not fit the text",
+    "two_readings": "can be read two ways",
+    "one_part": "one part could not be done",
+    "question": "a question",
+    "new_text": "a new text asked for",
+    "empty_result": "would leave no text",
+    "nothing_to_change": "nothing to change",
+}
+_FAILURE_NAMES = {
+    "engine_unreachable": "the engine could not be reached",
+    "unusable_answer": "the engine's answer could not be used",
+}
+
+_REVISION_HEADERS = (
+    "model", "instruction", "copied", "edited", "thumbs-down", "unjudged",
+    "pasted", "clipboard", "never shown", "not judged yet",
+)
+
+
+def _plain_table(headers: Sequence[str], rows: Iterable[Sequence[str]], css: str = "") -> str:
+    """A table of text cells, every one of them escaped here."""
+    head = "".join(f"<th>{html.escape(h)}</th>" for h in headers)
+    body = "".join(
+        "<tr>" + "".join(f"<td>{html.escape(c)}</td>" for c in row) + "</tr>"
+        for row in rows
+    )
+    opening = f'<table class="{css}">' if css else "<table>"
+    return f"{opening}<thead><tr>{head}</tr></thead><tbody>{body}</tbody></table>"
+
+
+def _judgment_rows(revisions: Sequence[Revision]) -> list[list[str]]:
+    """One row per model and way of giving the instruction, over the revisions
+    that got a revised text."""
+    tallies: dict[tuple[str, str], Counter[str | None]] = {}
+    for r in revisions:
+        if r.outcome == _REVISED:
+            # A pasted one, and one the clipboard took, is filed as never shown
+            # and counted as what it is.
+            word = r.verdict
+            if word == VERDICT_NEVER_SHOWN and r.pasted:
+                word = _PASTED
+            elif word == VERDICT_NEVER_SHOWN and r.clipboard:
+                word = _CLIPBOARD
+            tallies.setdefault((r.model, r.instruction_by), Counter())[word] += 1
+    words = (
+        VERDICT_COPIED, VERDICT_EDITED, VERDICT_WRONG, VERDICT_UNJUDGED,
+        _PASTED, _CLIPBOARD, VERDICT_NEVER_SHOWN, None,
+    )
+    return [
+        [model, by, *(str(tally[word]) for word in words)]
+        for (model, by), tally in sorted(tallies.items())
+    ]
+
+
+def _revision_listing(revisions: Sequence[Revision]) -> str:
+    listed = [r for r in revisions if r.verdict in LISTED_VERDICTS]
+    if not listed:
+        return ""
+    rows = [
+        [
+            r.stamp,
+            ("edited" if r.verdict == VERDICT_EDITED else "thumbs-down")
+            + (", judged late" if r.late else ""),
+            r.instruction_by,
+            r.text,
+            r.instruction,
+            r.revised_text or "",
+            r.edited_text or "",
+            r.audio_path,
+        ]
+        for r in listed
+    ]
+    headers = (
+        "when", "judgment", "instruction by", "picked up", "instruction",
+        "revised", "edited", "recording",
+    )
+    return "<h3>Edited and thumbed down</h3>" + _plain_table(headers, rows, "listing revisions")
+
+
+def _revision_section(revisions: Sequence[Revision]) -> str:
+    """The section, over the whole record; ``""`` with no revision in it."""
+    if not revisions:
+        return ""
+    endings = Counter(r.outcome for r in revisions)
+    refusals = [[name, str(endings[case])] for case, name in _REFUSAL_NAMES.items() if endings[case]]
+    # Every other ending is a failure, one this page does not know under its
+    # own name: dropped, it would be a revision nobody can see.
+    failures = [[name, str(endings[case])] for case, name in _FAILURE_NAMES.items() if endings[case]]
+    failures += [
+        [case, str(n)]
+        for case, n in sorted(endings.items())
+        if case != _REVISED and case not in _REFUSAL_NAMES and case not in _FAILURE_NAMES
+    ]
+    out = [
+        "<h2>Revisions</h2>",
+        _REVISION_STYLE,
+        f"<p>{len(revisions)} revision(s) sent to the engine, in the whole record. "
+        "They are counted here only, never among the dictations.</p>",
+    ]
+    judgments = _judgment_rows(revisions)
+    if judgments:
+        out.append("<h3>Judgments</h3>" + _plain_table(_REVISION_HEADERS, judgments))
+    if refusals:
+        out.append("<h3>Refusals</h3>" + _plain_table(("refusal", "count"), refusals))
+    if failures:
+        out.append("<h3>Failures</h3>" + _plain_table(("failure", "count"), failures))
+    out.append(_revision_listing(revisions))
+    return "".join(out)
+
+
 def _wrap(body: str) -> str:
     return (
         '<!doctype html><html lang="en"><head><meta charset="utf-8">'
@@ -734,7 +1021,7 @@ def render(record: Record, now: datetime) -> str:
             f"<p>{html.escape(record.unreadable)}</p>"
             "<p>Nothing was counted. This is not an empty record.</p>"
         )
-    if not record.dictations and record.problems:
+    if not record.dictations and not record.revisions and record.problems:
         # Lines were there and none could be read: that is not a fresh install.
         return _wrap(
             "<h1>The record could not be read</h1>"
@@ -742,7 +1029,7 @@ def render(record: Record, now: datetime) -> str:
             "<p>Nothing was counted. This is not an empty record.</p>"
             + _notes(record)
         )
-    if not record.dictations:
+    if not record.dictations and not record.revisions:
         return _wrap(
             "<h1>The record is empty</h1>"
             "<p>Nothing has been dictated yet, so there is no rate to show. "
@@ -761,14 +1048,35 @@ def render(record: Record, now: datetime) -> str:
         + _section(
             recent_section, f"Nothing was dictated in the last {STRETCH_DAYS} days.", went_wrong(recent)
         )
-        + _section(whole_section, "The record is empty.", went_wrong(record.dictations))
+        + _section(
+            whole_section,
+            "Nothing has been dictated." if record.revisions else "The record is empty.",
+            went_wrong(record.dictations),
+        )
+        + _revision_section(record.revisions)
+    )
+
+
+def left_out_note(record: Record) -> str | None:
+    """The sentence naming the lines of another kind *record* left out, or ``None``.
+
+    Not one of :attr:`Record.problems`: such a line is not damage, and a record
+    of only such lines is empty of dictations, not unreadable (GitHub issue #625).
+    """
+    if not record.other_kinds:
+        return None
+    named = ", ".join(f"“{kind}”" for kind in sorted(record.other_kinds))
+    return (
+        f"{sum(record.other_kinds.values())} line(s) of a kind this page does not "
+        f"read ({named}) are not dictations and are left out of the counts."
     )
 
 
 def _notes(record: Record) -> str:
-    if not record.problems:
+    notes = record.notes()
+    if not notes:
         return ""
-    items = "".join(f"<li>{html.escape(p)}</li>" for p in record.problems)
+    items = "".join(f"<li>{html.escape(p)}</li>" for p in notes)
     return f"<h2>Notes on the record</h2><ul>{items}</ul>"
 
 
@@ -789,7 +1097,8 @@ def build_page(
 
     Besides its counts the page holds text of things the user said: the raw,
     cleaned and edited text of every edited and thumbed-down dictation it lists
-    (:func:`went_wrong`).  So it is written mode 600, in a directory made mode
+    (:func:`went_wrong`), and the picked-up text, instruction and revised text
+    of every edited and thumbed-down revision.  So it is written mode 600, in a directory made mode
     700, for the reason the record is.
     """
     source = record if record is not None else emplog.log_path()
@@ -920,6 +1229,8 @@ __all__ = [
     "PAGE_NAME",
     "STRETCH_DAYS",
     "MirrorError",
+    "Record",
+    "Revision",
     "build_page",
     "open_mirror",
     "page_path",

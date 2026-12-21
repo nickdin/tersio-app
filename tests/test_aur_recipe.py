@@ -8,7 +8,9 @@ install and ``namcap`` are the laptop's hand-drive (#471).
 """
 from __future__ import annotations
 
+import gzip
 import re
+import shutil
 import stat
 import subprocess
 from pathlib import Path
@@ -82,9 +84,49 @@ def test_the_release_export_ships_the_recipe(tmp_path) -> None:
         assert (out / "packaging" / "aur" / name).is_file(), name
 
 
+ADDRESS = re.compile(r"[\w.+-]+@[\w-]+\.[\w.-]+")
+
+
+def _files_spelling_an_address(folder: Path) -> list[str]:
+    """The names of the files the AUR receives (``RECIPE_FILES``) that spell an address.
+
+    Only those four are read: ``updpkgsums`` leaves the tag's tarball in the folder and
+    ``makepkg`` leaves ``src/``, ``pkg/`` and the built package, none of it text and none
+    of it sent to the AUR."""
+    return [name for name in sorted(RECIPE_FILES) if ADDRESS.search((folder / name).read_text())]
+
+
+def _folder_after_updpkgsums(tmp_path: Path) -> Path:
+    """A copy of the four files the AUR receives, with the tag's gzip tarball beside them
+    as ``updpkgsums`` leaves it (a gzip file's second byte, 0x8b, is not valid UTF-8)."""
+    folder = tmp_path / "aur"
+    folder.mkdir()
+    for name in RECIPE_FILES:
+        shutil.copy2(RECIPE / name, folder / name)
+    (folder / "tersio-0.1.0.tar.gz").write_bytes(gzip.compress(b"the tag's source"))
+    return folder
+
+
 def test_no_address_is_spelled_in_the_recipe() -> None:
-    for path in RECIPE.iterdir():
-        assert not re.search(r"[\w.+-]+@[\w-]+\.[\w.-]+", path.read_text()), path.name
+    assert _files_spelling_an_address(RECIPE) == []
+
+
+def test_a_binary_file_left_in_the_recipe_folder_does_not_fail_the_address_check(tmp_path) -> None:
+    """The break that turns this red: reading every file in the folder again, which
+    reaches the tarball ``updpkgsums`` leaves and raises ``UnicodeDecodeError`` (#557)."""
+    folder = _folder_after_updpkgsums(tmp_path)
+    assert (folder / "tersio-0.1.0.tar.gz").is_file()
+    assert _files_spelling_an_address(folder) == []
+
+
+@pytest.mark.parametrize("name", RECIPE_FILES)
+def test_an_address_in_one_of_the_four_files_the_aur_receives_still_fails_the_check(tmp_path, name) -> None:
+    """The break that turns this red: reading none of the four files, which lets an
+    address through whatever else lies in the folder (#557)."""
+    folder = _folder_after_updpkgsums(tmp_path)
+    with (folder / name).open("a") as file:
+        file.write("\n# maintainer: someone@example.org\n")
+    assert _files_spelling_an_address(folder) == [name]
 
 
 # --- the source ---------------------------------------------------------------

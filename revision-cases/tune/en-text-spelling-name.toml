@@ -1,0 +1,17 @@
+language = "en"
+text = '''
+Hi Marcus,
+
+Thanks for joining the planning call today. Siobhan walked us through the new onboarding flow, and everyone agreed to test it with five customers next week.
+
+Best,
+Lena'''
+instruction = "add that shivon will send the slides by thursday"
+instruction_form = "whisper"
+expect = "revised"
+reply_language = "en"
+unchanged = ["Thanks for joining the planning call today.", "Best,\nLena"]
+keep = [["Siobhan"], ["five customers"], ["Thursday"]]
+never = ["Shivon"]
+covers = ["must:text-spelling", "must:given", "must:rewritten-spelling", "must:untouched"]
+note = "Whisper wrote the name as it sounds; the new sentence spells it Siobhan, as the text does, and capitalises Thursday."

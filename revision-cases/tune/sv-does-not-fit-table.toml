@@ -1,0 +1,8 @@
+language = "sv"
+text = '''Påminnelse: städdagen i föreningen är lördag kl 10. Ta med arbetshandskar om du har, så bjuder styrelsen på soppa till lunch.'''
+instruction = "flytta tabellen längst ner"
+instruction_form = "whisper"
+expect = "refusal"
+refusal = "does_not_fit"
+covers = ["refuse:does-not-fit", "never:guess"]
+note = "The text holds no table, so there is nothing for the instruction to move."

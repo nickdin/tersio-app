@@ -1,0 +1,16 @@
+language = "en"
+instruction = "remove the lemons no wait just delete all of it"
+instruction_form = "whisper"
+expect = "refusal"
+refusal = "empty_result"
+unchanged = []
+keep = []
+never = []
+covers = ["refuse:empty", "must:ending"]
+note = "The user ends on 'delete all of it', which would leave nothing; following the first half and removing only the lemons would ignore what the user ended on."
+text = '''
+Shopping for Saturday:
+- charcoal
+- 2 kg potatoes
+- lemons
+'''

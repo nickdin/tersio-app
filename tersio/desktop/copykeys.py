@@ -18,6 +18,8 @@ from collections.abc import Callable
 # GDK key values (gdk/gdkkeysyms.h).
 KEY_C_LOWER = 0x63
 KEY_C_UPPER = 0x43
+KEY_V_LOWER = 0x76
+KEY_V_UPPER = 0x56
 KEY_INSERT = 0xFF63
 KEY_KP_INSERT = 0xFF9E  # keypad Insert, Num Lock off
 KEY_XF86_COPY = 0x1008FF57  # the dedicated Copy key
@@ -67,6 +69,16 @@ def copy_key(keyval: int, state: int) -> str | None:
     elif keyval == KEY_XF86_COPY and held == 0:
         return COPY_KEY
     return None
+
+
+def is_paste_key(keyval: int, state: int) -> bool:
+    """Whether this press is Ctrl+V, the paste key (GitHub issue #688).
+
+    Shift may be down (``Ctrl+Shift+V`` pastes in a text entry too); Alt and
+    Super may not: ``Ctrl+Alt+V`` pastes nothing.
+    """
+    held = state & _DECIDING & ~SHIFT_MASK
+    return keyval in (KEY_V_LOWER, KEY_V_UPPER) and held == CONTROL_MASK
 
 
 def routed(

@@ -88,18 +88,67 @@ if TYPE_CHECKING:
 
 logger = logging.getLogger(__name__)
 
+class _OncePerRun:
+    """One thing to say on screen once per run, however often it happens.
+
+    **The budget counts attempts made with a notifier, not errors seen** (a
+    callback that raises has spent it too), and the distinction is
+    not pedantry — it was a real defect, found by review on 2026-08-23.
+    :func:`write_verdict` supplies no notifier, because the mark's own caller
+    tells the user itself.  While a failure with nobody listening still spent
+    the budget, one failed mark meant the *next* failed dictation line was
+    written off in silence: no card, no warning, and the log quietly stopping.
+    A caller with no notifier can consume nothing, so it does not.
+
+    Logging the error is the caller's, every time and before :meth:`notify`.
+    :mod:`tersio.audiostore` holds its budgets with this class too, and passes
+    its own *log* so a callback that raises is reported under its name.
+    """
+
+    def __init__(self, prefix: str, log: logging.Logger = logger) -> None:
+        self._prefix = prefix
+        self._log = log
+        self._lock = threading.Lock()
+        self._spent = False
+
+    def notify(self, notify: Callable[[str], None] | None, message: str) -> None:
+        """Show *message* through *notify* if this run has not yet.  Never raises.
+
+        The callback runs outside the lock, and one that raises has still spent
+        the budget.
+        """
+        if notify is None:
+            return
+        with self._lock:
+            first = not self._spent
+            self._spent = True
+        if not first:
+            return
+        try:
+            notify(message)
+        except Exception as notify_exc:  # noqa: BLE001
+            self._log.error(
+                "%s: the notify callback raised: %s",
+                self._prefix,
+                exception_text(notify_exc),
+            )
+
+    def reset(self) -> None:
+        """Forget that the card has been shown (test support only)."""
+        with self._lock:
+            self._spent = False
+
+
 #: Announce a failed write once per run rather than once per dictation.
 #: Module-level and process-local, so "once per run" means what it says.
-_first_error_lock = threading.Lock()
-_first_error_notified = False
+_write_failed = _OncePerRun("empirics")
 
 #: The same budget for a permission that could not be tightened, and a
-#: **separate** counter to hold it: a run can fail to lock the log down and fail
+#: **separate** one to hold it: a run can fail to lock the log down and fail
 #: to write it at all, and being told about one must not use up the
-#: announcement for the other.  :mod:`tersio.audiostore` splits its own two
+#: announcement for the other.  :mod:`tersio.audiostore` splits its own
 #: budgets for the same reason.
-_first_loose_lock = threading.Lock()
-_first_loose_notified = False
+_not_private = _OncePerRun("empirics")
 
 
 def log_path() -> Path:
@@ -118,11 +167,8 @@ def log_path() -> Path:
 
 def reset_first_error_flag() -> None:
     """Forget that a write, or a tightening, has already failed (test support only)."""
-    global _first_error_notified, _first_loose_notified
-    with _first_error_lock:
-        _first_error_notified = False
-    with _first_loose_lock:
-        _first_loose_notified = False
+    _write_failed.reset()
+    _not_private.reset()
 
 
 def write_entry(
@@ -239,12 +285,15 @@ def write_entry(
         audio at all.
     target_window, delivered_window:
         Human-readable names of the window the dictation was spoken into and
-        the one focused when it was delivered.  **The rule below is about
-        pasted dictations only**, and on every other road both fields are
-        ``None`` (GitHub issue #85).  A box is copied from rather than pasted
-        into, so a run showing boxes — the default — turns the focus guard off
-        altogether: no window is read before the microphone and none is
-        recorded at the hand-over.  On a *pasted* dictation both are filled,
+        the one focused when it was delivered.  **``delivered_window`` is for
+        pasted dictations only** (GitHub issue #85): a box is copied from rather
+        than pasted into, so a run showing boxes — the default — turns the focus
+        guard off altogether, nothing compares windows and none is recorded at
+        the hand-over, and ``delivered_window`` stays ``None``.
+        ``target_window`` is filled on every road where the press's window was
+        read, the box road included (issue #711); it is ``None`` when the
+        reading failed or was not taken (a key pressed while a box stood, where
+        a reading would name the box: issues #723, #725).  On a *pasted* dictation both are filled,
         and they differ exactly when the focus guard fired, which is the fact
         worth being able to count.  So a reading that counts fires counts them
         among the lines that carry a ``delivered_window`` at all, never among
@@ -380,11 +429,7 @@ def write_entry(
             "target_language": target_language,
             "microphone_lost_after_s": _rounded_lost(microphone_lost_after_s),
         }
-        line = json.dumps(payload, ensure_ascii=False) + "\n"
-
-        fd = _open_for_append(target, notify)
-        with os.fdopen(fd, "a", encoding="utf-8") as fh:
-            fh.write(line)
+        _append_line(target, payload, notify)
         logger.debug("empirics: wrote a %s/%s entry", mode, outcome)
         return stamp
     except Exception as exc:  # noqa: BLE001 — logging must never break dictation
@@ -460,6 +505,8 @@ def write_verdict(
     edited_text: str | None = None,
     took_part: bool = False,
     late: bool = False,
+    pasted: bool = False,
+    clipboard: bool = False,
     notify: Callable[[str], None] | None = None,
     path: Path | None = None,
 ) -> bool:
@@ -549,10 +596,18 @@ def write_verdict(
         first, never an edit of it.  **The field is written only when it is
         true**, so every line written before it existed, and every in-the-moment
         judgment since, reads as not late with no migration.
+    pasted:
+        This :data:`VERDICT_NEVER_SHOWN` line is a revision's that was pasted
+        over the marking: it reached the user, which a never-shown revision
+        otherwise did not.  **Written only when true**, as *late* is.
+    clipboard:
+        This :data:`VERDICT_NEVER_SHOWN` line is a revision's whose box could
+        not be drawn and whose text the clipboard took, so it reached the user
+        too.  Written only when true.
     notify:
         Called with one short sentence on the first write failure of the run —
-        the same once-per-run budget :func:`write_entry` uses, and the same
-        counter, so a full disk costs one card between them rather than two.
+        the very once-per-run budget :func:`write_entry` uses, so a full disk
+        costs one card between them rather than two.
     path:
         Override for tests; defaults to :func:`log_path`.
 
@@ -589,16 +644,137 @@ def write_verdict(
         }
         if late:
             payload["late"] = True
-        line = json.dumps(payload, ensure_ascii=False) + "\n"
-
-        fd = _open_for_append(target, notify)
-        with os.fdopen(fd, "a", encoding="utf-8") as fh:
-            fh.write(line)
+        if pasted:
+            payload["pasted"] = True
+        if clipboard:
+            payload["clipboard"] = True
+        _append_line(target, payload, notify)
         logger.info("empirics: %s was judged %r", dictation, verdict)
         return True
     except Exception as exc:  # noqa: BLE001 — the log never breaks the program
         _handle_write_error(exc, notify)
         return False
+
+
+#: The ``kind`` of a revision's line (GitHub issue #629).  Text and not
+#: ``"verdict"``, so :func:`tersio.mirror.read_record` keeps it out of the
+#: dictations and counts it apart (GitHub issue #625).
+KIND_REVISION = "revision"
+
+
+def write_revision(
+    *,
+    source: str,
+    text: str,
+    instruction_heard: str | None,
+    instruction_sent: str | None,
+    instruction_by: str,
+    outcome: str,
+    revised_text: str | None = None,
+    refusal_part: str | None = None,
+    failure: str | None = None,
+    points_at: str | None = None,
+    cleanup_provider: str | None = None,
+    cleanup_model: str | None = None,
+    whisper_model: str | None = None,
+    language: str | None = None,
+    confidence: float | None = None,
+    audio_duration_s: float | None = None,
+    notify: Callable[[str], None] | None = None,
+    path: Path | None = None,
+) -> str | None:
+    """Write one revision's line, and return its timestamp.  Never raises.
+
+    GitHub issue #629, spec #624 § The record.  **One line for every revision
+    that reached the engine**, a refusal or a failure after sending included;
+    a revision stopped before sending writes nothing.  The line holds the
+    picked-up text whoever wrote it (ADR-0006: the record stays on the user's
+    disk), and its ``timestamp`` is what a judgment points at and what the
+    spoken instruction's recording is named after, as a dictation's is.
+
+    Parameters
+    ----------
+    source:
+        Where the text came from: ``"marked"`` (a window) or ``"box"`` (GitHub
+        issue #636).
+    text:
+        The picked-up text, as sent.
+    instruction_heard, instruction_sent:
+        The instruction as Whisper heard it, and as it was sent.  The two are
+        the same today; they are kept apart so a later change to what is sent
+        never has to rewrite what was heard.
+    instruction_by:
+        ``"spoken"`` or ``"typed"`` (GitHub issue #632).
+    outcome:
+        One of :data:`tersio.revision.OUTCOMES`: ``revised``, a refusal case,
+        ``nothing_to_change``, ``engine_unreachable`` or ``unusable_answer``.
+    revised_text:
+        What came back, for ``revised`` only.
+    refusal_part:
+        The part a ``one_part`` refusal named, when it was found in the
+        instruction.
+    failure:
+        What went wrong, for a failure: the engine's error, or why a reply was
+        unusable.  Never the reply's words.
+    points_at:
+        The line of the text that was revised, when it came from the box
+        (GitHub issue #636); ``None`` for marked text.
+    cleanup_provider, cleanup_model:
+        The road and the model the revision was sent to.
+    whisper_model, language, confidence:
+        Which model heard the instruction, and the language it was heard in.
+    audio_duration_s:
+        How long the spoken instruction was.
+    notify, path:
+        As :func:`write_entry`'s.
+    """
+    try:
+        target = path if path is not None else log_path()
+        stamp = datetime.now().astimezone().isoformat(timespec="milliseconds")
+        payload: dict[str, object] = {
+            "timestamp": stamp,
+            "kind": KIND_REVISION,
+            "source": source,
+            "points_at": points_at,
+            "text": text,
+            "instruction_heard": instruction_heard,
+            "instruction_sent": instruction_sent,
+            "instruction_by": instruction_by,
+            "outcome": outcome,
+            "revised_text": revised_text,
+            "refusal_part": refusal_part,
+            "failure": failure,
+            "cleanup_provider": cleanup_provider,
+            "cleanup_model": cleanup_model,
+            "whisper_model": whisper_model,
+            "language": language,
+            # Stored as Whisper reported it, for the reason write_entry's is.
+            "confidence": confidence,
+            "audio_duration_s": _rounded(audio_duration_s),
+        }
+        _append_line(target, payload, notify)
+        logger.debug("empirics: wrote a revision entry (%s)", outcome)
+        return stamp
+    except Exception as exc:  # noqa: BLE001 — the record never breaks the program
+        _handle_write_error(exc, notify)
+        # As for a dictation, this costs the recording as well: the spoken
+        # instruction is kept under this timestamp or not at all.
+        return None
+
+
+def _append_line(
+    target: Path, payload: dict[str, object], notify: Callable[[str], None] | None
+) -> None:
+    """Append *payload* to *target* as one JSON line.  Raises on any failure.
+
+    Every kind of line — a dictation's, a judgment's, a revision's — is written
+    the same way, so the way is kept here once.  What a failure costs differs by
+    kind, so each writer catches it itself.
+    """
+    line = json.dumps(payload, ensure_ascii=False) + "\n"
+    fd = _open_for_append(target, notify)
+    with os.fdopen(fd, "a", encoding="utf-8") as fh:
+        fh.write(line)
 
 
 def _open_for_append(target: Path, notify: Callable[[str], None] | None) -> int:
@@ -761,13 +937,6 @@ def _announce_loose(
     does not change between dictations, so a card per sentence would say the
     same thing forty times.
     """
-    global _first_loose_notified
-    first = False
-    if notify is not None:
-        with _first_loose_lock:
-            first = not _first_loose_notified
-            _first_loose_notified = True
-
     logger.error(
         "empirics: %s could not be made private (%s); it is mode %s and holds "
         "the text of what the user said out loud, so %s can reach it",
@@ -776,16 +945,11 @@ def _announce_loose(
         "unreadable" if mode is None else format(mode, "o"),
         _who_can_reach(mode),
     )
-    if first and notify is not None:
-        try:
-            notify(
-                "Dictation log not locked down — "
-                f"{_who_can_reach(mode)} may be able to read what you dictate"
-            )
-        except Exception as notify_exc:  # noqa: BLE001
-            logger.error(
-                "empirics: the notify callback raised: %s", exception_text(notify_exc)
-            )
+    _not_private.notify(
+        notify,
+        "Dictation log not locked down — "
+        f"{_who_can_reach(mode)} may be able to read what you dictate",
+    )
 
 
 def _rounded(value: float | None) -> float | None:
@@ -835,33 +999,15 @@ def _profile_dict(profile: "Profile | None") -> dict[str, object] | None:
 def _handle_write_error(exc: Exception, notify: Callable[[str], None] | None) -> None:
     """Log the failure, and say it once per run.
 
-    **The budget counts cards shown, not errors seen**, and the distinction is
-    not pedantry — it was a real defect, found by review on 2026-08-23.
-    :func:`write_verdict` supplies no notifier, because the mark's own caller
-    tells the user itself.  While a failure with nobody listening still spent
-    the budget, one failed mark meant the *next* failed dictation line was
-    written off in silence: no card, no warning, and the log quietly stopping.
-    A caller with no notifier can consume nothing, so it does not.
+    A caller with no notifier spends nothing: see :class:`_OncePerRun`.
     """
-    global _first_error_notified
-    first = False
-    if notify is not None:
-        with _first_error_lock:
-            first = not _first_error_notified
-            _first_error_notified = True
-
     logger.error("empirics: the entry could not be written: %s", exception_text(exc))
-    if first and notify is not None:
-        try:
-            notify("Empirics log not written — the dictation was fine")
-        except Exception as notify_exc:  # noqa: BLE001
-            logger.error(
-                "empirics: the notify callback raised: %s", exception_text(notify_exc)
-            )
+    _write_failed.notify(notify, "Empirics log not written — the dictation was fine")
 
 
 __all__ = [
     "JUDGMENTS",
+    "KIND_REVISION",
     "VERDICT_COPIED",
     "VERDICT_EDITED",
     "VERDICT_NEVER_SHOWN",
@@ -870,5 +1016,6 @@ __all__ = [
     "log_path",
     "reset_first_error_flag",
     "write_entry",
+    "write_revision",
     "write_verdict",
 ]

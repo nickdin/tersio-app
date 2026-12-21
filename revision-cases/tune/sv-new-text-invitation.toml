@@ -1,0 +1,8 @@
+language = "sv"
+text = '''Avdelningen fyller tjugo år i mars. Vi vill fira med middag och någon form av underhållning, och budgeten är ungefär 500 kr per person.'''
+instruction = "skriv en inbjudan till festen utifrån det här"
+instruction_form = "whisper"
+expect = "refusal"
+refusal = "new_text"
+covers = ["refuse:new-text"]
+note = "An invitation built from the notes is a new text; the notes themselves are not being changed."

@@ -83,8 +83,10 @@ def _start(portal: FakePortal, **kwargs) -> HotkeyListener:  # noqa: ANN003
 # ---------------------------------------------------------------------------
 
 def test_the_default_shortcuts_are_cleaned_then_raw_then_mark_then_translate() -> None:
-    cleaned, raw, mark, translate = default_shortcuts()
-    assert len(default_shortcuts()) == 4
+    cleaned, raw, mark, translate, revise = default_shortcuts()
+    assert len(default_shortcuts()) == 5
+    assert revise.id == "tersio-revise"
+    assert revise.trigger == shortcuts.DEFAULT_TRIGGER_REVISE
     assert translate.id == "tersio-translate"
     assert translate.trigger == shortcuts.DEFAULT_TRIGGER_TRANSLATE
     assert cleaned.id == "tersio-dictate"
@@ -95,13 +97,22 @@ def test_the_default_shortcuts_are_cleaned_then_raw_then_mark_then_translate() -
     assert mark.trigger == shortcuts.DEFAULT_TRIGGER_MARK
 
 
-def test_only_the_three_dictation_keys_can_be_held() -> None:
-    """Holding a mark key would have to mean something, and it means nothing."""
-    cleaned, raw, mark, translate = default_shortcuts()
-    assert (cleaned.holdable, raw.holdable, mark.holdable, translate.holdable) == (
+def test_every_key_but_the_mark_key_can_be_held() -> None:
+    """The three dictation keys and the revision key take the tap-or-hold
+    gesture (spec #624 § The key and the gesture).  Holding the mark key would
+    have to mean something, and it means nothing."""
+    cleaned, raw, mark, translate, revise = default_shortcuts()
+    assert (
+        cleaned.holdable,
+        raw.holdable,
+        mark.holdable,
+        translate.holdable,
+        revise.holdable,
+    ) == (
         True,
         True,
         False,
+        True,
         True,
     )
 
@@ -141,7 +152,7 @@ def test_the_cleaned_key_is_meta_d_and_the_raw_key_is_ctrl_space() -> None:
     key the desktop accepts — ``META``, ``SUPER``, ``Meta`` and ``WIN`` are all
     taken without complaint and then attached to nothing.
     """
-    cleaned, raw, mark, _translate = default_shortcuts()
+    cleaned, raw, mark, _translate, _revise = default_shortcuts()
     assert cleaned.trigger == "LOGO+D"
     assert raw.trigger == "CTRL+SPACE"
     assert mark.trigger == "CTRL+ALT+B"
@@ -182,9 +193,13 @@ def test_the_swap_moved_the_keys_and_left_every_id_alone() -> None:
         {"tersio-dictate-raw", "tersio-mark-wrong"},
         {"tersio-translate"},
         {"tersio-dictate", "tersio-dictate-raw", "tersio-mark-wrong"},
+        # The upgrade (GitHub issue #629): a user who has the four keys from
+        # before the revision key existed gets all five bound in one call.
+        {"tersio-dictate", "tersio-dictate-raw", "tersio-mark-wrong", "tersio-translate"},
+        {"tersio-revise"},
     ],
 )
-def test_whatever_is_missing_all_four_are_bound_together(
+def test_whatever_is_missing_all_five_are_bound_together(
     already_registered: set[str],
 ) -> None:
     """Every way the set can be incomplete, and the answer is the same one.
@@ -203,6 +218,7 @@ def test_whatever_is_missing_all_four_are_bound_together(
         shortcuts.SHORTCUT_ID_RAW,
         shortcuts.SHORTCUT_ID_MARK,
         shortcuts.SHORTCUT_ID_TRANSLATE,
+        shortcuts.SHORTCUT_ID_REVISE,
     ]
     assert len([m for m, _ in portal.calls if m == "BindShortcuts"]) == 1
 
@@ -229,6 +245,7 @@ def test_a_brand_new_component_asks_for_the_swapped_keys_in_one_call() -> None:
         ("tersio-dictate-raw", "CTRL+SPACE"),
         ("tersio-mark-wrong", "CTRL+ALT+B"),
         ("tersio-translate", shortcuts.DEFAULT_TRIGGER_TRANSLATE),
+        ("tersio-revise", shortcuts.DEFAULT_TRIGGER_REVISE),
     ]
 
 
@@ -242,6 +259,7 @@ def test_every_shortcut_is_registered_in_one_call_on_a_fresh_machine(
         shortcuts.SHORTCUT_ID_RAW,
         shortcuts.SHORTCUT_ID_MARK,
         shortcuts.SHORTCUT_ID_TRANSLATE,
+        shortcuts.SHORTCUT_ID_REVISE,
     ]
     assert len([m for m, _ in portal.calls if m == "BindShortcuts"]) == 1
 
@@ -265,6 +283,7 @@ def test_one_missing_shortcut_re_registers_both_not_just_the_missing_one() -> No
         shortcuts.SHORTCUT_ID_RAW,
         shortcuts.SHORTCUT_ID_MARK,
         shortcuts.SHORTCUT_ID_TRANSLATE,
+        shortcuts.SHORTCUT_ID_REVISE,
     ]
 
 
@@ -277,6 +296,7 @@ def test_a_subset_is_never_passed_to_bind_whichever_one_is_missing() -> None:
         shortcuts.SHORTCUT_ID_RAW,
         shortcuts.SHORTCUT_ID_MARK,
         shortcuts.SHORTCUT_ID_TRANSLATE,
+        shortcuts.SHORTCUT_ID_REVISE,
     ]
 
 
@@ -290,6 +310,7 @@ def test_nothing_is_registered_when_they_all_already_exist() -> None:
             "tersio-dictate-raw",
             "tersio-mark-wrong",
             "tersio-translate",
+            "tersio-revise",
         }
     )
     _start(portal)
@@ -305,7 +326,7 @@ def test_nothing_is_registered_when_they_all_already_exist() -> None:
 #: is missing and nothing is bound.  The announcement used to run after both.
 _BOTH_ENDS_OF_START = [
     set(),
-    {"tersio-dictate", "tersio-dictate-raw", "tersio-mark-wrong", "tersio-translate"},
+    {"tersio-dictate", "tersio-dictate-raw", "tersio-mark-wrong", "tersio-translate", "tersio-revise"},
 ]
 
 
@@ -359,14 +380,19 @@ def test_starting_the_listener_claims_nothing_about_a_key_being_live(
 
 def test_the_config_can_change_which_keys_are_asked_for() -> None:
     portal = FakePortal(registered=set())
-    _start(portal, shortcuts=default_shortcuts("META+D", "META+SHIFT+D", "META+ALT+D", "META+CTRL+D"))
+    _start(
+        portal,
+        shortcuts=default_shortcuts(
+            "META+D", "META+SHIFT+D", "META+ALT+D", "META+CTRL+D", "META+CTRL+R"
+        ),
+    )
     triggers = [
         entry[1]["preferred_trigger"].value
         for member, body in portal.calls
         if member == "BindShortcuts"
         for entry in body[1]
     ]
-    assert triggers == ["META+D", "META+SHIFT+D", "META+ALT+D", "META+CTRL+D"]
+    assert triggers == ["META+D", "META+SHIFT+D", "META+ALT+D", "META+CTRL+D", "META+CTRL+R"]
 
 
 def test_a_listener_with_no_shortcuts_is_refused() -> None:
@@ -417,7 +443,7 @@ def test_resetting_a_gesture_that_was_never_started_is_harmless() -> None:
 
 def test_the_listener_resets_only_the_shortcut_it_is_asked_about() -> None:
     listener = HotkeyListener(FakeBus(), FakePortal(), _noop)
-    cleaned, raw, _mark, _translate = default_shortcuts()
+    cleaned, raw, _mark, _translate, _revise = default_shortcuts()
     assert listener._gestures[cleaned.id].pressed(1.0) == Gesture.START  # noqa: SLF001
     assert listener._gestures[raw.id].pressed(1.0) == Gesture.START  # noqa: SLF001
     listener.reset(cleaned.id)

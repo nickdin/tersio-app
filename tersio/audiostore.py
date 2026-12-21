@@ -140,7 +140,7 @@ reached the user.  Audio that cannot be written is not a reason to lose a
 dictation.  The first failure in a run is announced through the caller's notify
 callback and the rest are logged only — the same once-per-run budget, and the
 same argument for it, that :mod:`tersio.emplog` uses: a full disk must cost one
-card, not one per sentence.  The counter is this module's own, because "the log
+card, not one per sentence.  The budget is this module's own, because "the log
 line was not written" and "the sound was not kept" are different news.
 
 **A tightening that fails is neither a failed write nor a failed prune.**  It
@@ -160,8 +160,8 @@ had just run out, for up to :data:`MAX_AGE_DAYS`.  GitHub issue #44.
 **A cleanup that cannot succeed announces itself too**, on a budget of its own.
 A read-only directory stops *both* disk bounds at once, and until 2026-08-23 the
 only trace of it was a log line nobody reads — a fallback that does not announce
-itself, and a fallback is allowed only when it announces itself.  The
-counter is separate from the write's for the same reason the write's is separate
+itself, and a fallback is allowed only when it announces itself.  That
+budget is separate from the write's for the same reason the write's is separate
 from :mod:`tersio.emplog`'s: "the sound was not kept" and "the old sound could
 not be cleared" are different news, and hearing one must not silence the other.
 Announcing still never costs a dictation — the cleanup says so and returns.
@@ -183,7 +183,6 @@ from __future__ import annotations
 import logging
 import os
 import stat
-import threading
 import time
 import wave
 from datetime import datetime
@@ -237,21 +236,18 @@ PRUNE_FAILED_NOTICE = (
 
 #: Announce a failed write once per run rather than once per dictation.
 #: Module-level and process-local, so "once per run" means what it says.
-_first_error_lock = threading.Lock()
-_first_error_notified = False
+_write_failed = emplog._OncePerRun("audio store", logger)
 
-#: The same budget for a cleanup that cannot run, and a **separate** counter to
+#: The same budget for a cleanup that cannot run, and a **separate** one to
 #: hold it: a run can lose the sound and lose the tidying independently, and
 #: being told about one must not use up the announcement for the other.
-_first_prune_error_lock = threading.Lock()
-_first_prune_error_notified = False
+_prune_failed = emplog._OncePerRun("audio store", logger)
 
 #: And a third, for a permission that could not be tightened.  Same argument
 #: again: a recording that was kept in a directory the rest of the machine can
 #: read is different news from one that was not kept at all, and the two must
 #: not silence each other.  :mod:`tersio.emplog` splits its budgets the same way.
-_first_loose_lock = threading.Lock()
-_first_loose_notified = False
+_not_private = emplog._OncePerRun("audio store", logger)
 
 #: The filename form of a log timestamp: ISO 8601 basic, to the millisecond,
 #: with the UTC offset.  ``strptime`` reads it back, which is what makes the
@@ -277,18 +273,22 @@ def audio_dir() -> Path:
 
 
 def reset_first_error_flag() -> None:
-    """Forget that a write or a cleanup has already failed (test support only).
+    """Forget that a write, a cleanup or a tightening has failed (test support only).
 
-    Both counters, because a test that resets one and not the other would carry
-    the other run's announcement into its own and pass or fail on it.
+    All of this module's budgets, because a test that resets one and not the
+    others would carry another run's announcement into its own and pass or fail
+    on it.
     """
-    global _first_error_notified, _first_prune_error_notified, _first_loose_notified
-    with _first_loose_lock:
-        _first_loose_notified = False
-    with _first_error_lock:
-        _first_error_notified = False
-    with _first_prune_error_lock:
-        _first_prune_error_notified = False
+    _not_private.reset()
+    _write_failed.reset()
+    _prune_failed.reset()
+
+
+def _no_offset(stamp: str) -> str:
+    return (
+        f"the log timestamp {stamp!r} carries no UTC offset; every line "
+        f"emplog writes does, so this did not come from the log"
+    )
 
 
 def file_name(stamp: str) -> str:
@@ -310,18 +310,33 @@ def file_name(stamp: str) -> str:
         one above because that is what actually comes out of
         :func:`datetime.fromisoformat`, and the docstring promising only
         ``ValueError`` was a promise the code did not keep (GitHub issue #50).
-        The caller that will notice is the review window: it reads log lines
-        back and turns them into paths, so a damaged line is its ordinary input.
 
-    :func:`keep` is the only caller in the program today and it catches both
-    along with everything else.
+    In the program, :func:`keep` and :func:`path_for` call this.  :func:`keep`
+    catches both along with everything else, and so does the daemon's shutdown
+    report, which asks through :func:`path_for`.  The mirror's ``read_record``,
+    which reads log lines back, does not come this way: it parses the timestamp
+    itself and calls :func:`file_name_for_moment`.
     """
     moment = datetime.fromisoformat(stamp)
+    try:
+        return file_name_for_moment(moment)
+    except ValueError as exc:
+        # Said again with the stamp as it was written, which a moment does not keep.
+        raise ValueError(_no_offset(stamp)) from exc
+
+
+def file_name_for_moment(moment: datetime) -> str:
+    """:func:`file_name` for a caller that has already parsed the timestamp.
+
+    The one home of the name's format.
+
+    Raises
+    ------
+    ValueError
+        If *moment* carries no UTC offset.
+    """
     if moment.tzinfo is None:
-        raise ValueError(
-            f"the log timestamp {stamp!r} carries no UTC offset; every line "
-            f"emplog writes does, so this did not come from the log"
-        )
+        raise ValueError(_no_offset(moment.isoformat()))
     # ``%f`` is microseconds and the log keeps milliseconds, so the last three
     # digits are always zero and are dropped rather than stored as noise.
     return moment.strftime("%Y%m%dT%H%M%S.%f")[:-3] + moment.strftime("%z") + SUFFIX
@@ -530,8 +545,8 @@ def prune(
     followed, and an emptied subdirectory is left where it is.
 
     **A cleanup that cannot run says so out loud**, once per run, through
-    *notify* — the same budget :func:`keep` uses for a failed write and a
-    counter of its own.  It still never raises: tidying must not cost a
+    *notify* — on the rule :func:`keep` follows for a failed write, with a
+    budget of its own.  It still never raises: tidying must not cost a
     dictation, and a caller with nothing listening spends nothing.
 
     **Never raises means every failure, not only the ones with an errno.**  The
@@ -815,13 +830,6 @@ def _announce_loose(
     module's own: the condition lasts the whole run and does not change between
     dictations, so a card per sentence would say the same thing forty times.
     """
-    global _first_loose_notified
-    first = False
-    if notify is not None:
-        with _first_loose_lock:
-            first = not _first_loose_notified
-            _first_loose_notified = True
-
     logger.error(
         "audio store: %s could not be made private (%s); it is mode %s and holds "
         "recordings of the user's voice, so %s can reach it",
@@ -830,17 +838,11 @@ def _announce_loose(
         "unreadable" if mode is None else format(mode, "o"),
         _who_can_reach(mode),
     )
-    if first and notify is not None:
-        try:
-            notify(
-                "Dictation recordings not locked down — "
-                f"{_who_can_reach(mode)} may be able to listen to them"
-            )
-        except Exception as notify_exc:  # noqa: BLE001
-            logger.error(
-                "audio store: the notify callback raised: %s",
-                exception_text(notify_exc),
-            )
+    _not_private.notify(
+        notify,
+        "Dictation recordings not locked down — "
+        f"{_who_can_reach(mode)} may be able to listen to them",
+    )
 
 
 def _discard(part: Path | None) -> None:
@@ -895,28 +897,14 @@ def _prune_within_the_promise(
 def _handle_prune_error(detail: str, notify: Callable[[str], None] | None) -> None:
     """Log the failed cleanup, and say it once per run.
 
-    The budget and its argument are :func:`_handle_write_error`'s; the counter
-    is separate, because a run can lose the sound and lose the tidying
+    The rule and its argument are :func:`_handle_write_error`'s; the
+    :class:`~tersio.emplog._OncePerRun` instance is separate, because a run can lose the sound and lose the tidying
     independently and the second must not be silenced by the first.  A caller
     with no notifier spends nothing, which is the defect
     :mod:`tersio.emplog`'s equivalent was found to have on 2026-08-23.
     """
-    global _first_prune_error_notified
-    first = False
-    if notify is not None:
-        with _first_prune_error_lock:
-            first = not _first_prune_error_notified
-            _first_prune_error_notified = True
-
     logger.error("audio store: the old audio could not be cleared: %s", detail)
-    if first and notify is not None:
-        try:
-            notify(PRUNE_FAILED_NOTICE)
-        except Exception as notify_exc:  # noqa: BLE001
-            logger.error(
-                "audio store: the notify callback raised: %s",
-                exception_text(notify_exc),
-            )
+    _prune_failed.notify(notify, PRUNE_FAILED_NOTICE)
 
 
 def _handle_write_error(exc: Exception, notify: Callable[[str], None] | None) -> None:
@@ -924,25 +912,11 @@ def _handle_write_error(exc: Exception, notify: Callable[[str], None] | None) ->
 
     The budget counts cards shown rather than errors seen — a caller with no
     notifier consumes nothing — which is the defect :mod:`tersio.emplog`'s
-    equivalent was found to have on 2026-08-23 and the reason this one is
-    written the same way.
+    equivalent was found to have on 2026-08-23 and the reason both are held by
+    :class:`tersio.emplog._OncePerRun`.
     """
-    global _first_error_notified
-    first = False
-    if notify is not None:
-        with _first_error_lock:
-            first = not _first_error_notified
-            _first_error_notified = True
-
     logger.error("audio store: the audio could not be kept: %s", exception_text(exc))
-    if first and notify is not None:
-        try:
-            notify("Dictation audio not kept — the dictation was fine")
-        except Exception as notify_exc:  # noqa: BLE001
-            logger.error(
-                "audio store: the notify callback raised: %s",
-                exception_text(notify_exc),
-            )
+    _write_failed.notify(notify, "Dictation audio not kept — the dictation was fine")
 
 
 __all__ = [
@@ -955,6 +929,7 @@ __all__ = [
     "SUFFIX",
     "audio_dir",
     "file_name",
+    "file_name_for_moment",
     "keep",
     "path_for",
     "prune",

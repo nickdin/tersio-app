@@ -1,0 +1,59 @@
+language = "en"
+text = '''
+Hi everyone!
+
+Big news: the Riverside Fun Run is finally happening again this year, and we really need your help to pull it off. Here's everything you need to know, so have a proper read and shout if anything doesn't make sense.
+
+The run is on Sunday 7 September. Volunteers need to be at the meeting point by the boathouse at 7.30 am sharp, because the first runners start at 9 am and we've got loads to set up before then. We should be all packed up by about 1 pm, so you'll have the afternoon free. If you can only do part of the day that's totally fine, just let us know which bit.
+
+There are four main jobs this year:
+- marshals along the route (making sure nobody takes a wrong turn and cheering everyone on)
+- the water station at the halfway point
+- the finish line, handing out medals and bananas
+- registration and the bag drop, which opens at 8 am
+
+Tell us which one you'd like and we'll do our best, but we might have to move people around on the day depending on who turns up. Marshals need to be comfy standing for a few hours, and the water station gets pretty wet, so dress for it!
+
+What to bring:
+- comfy shoes you don't mind getting muddy
+- a rain jacket, because it's September and this is England
+- sun cream, just in case
+- a packed snack (we'll have sandwiches at 11.30 but you'll be hungry before that)
+- a phone with some battery, so we can reach you
+
+We'll give you a bright yellow volunteer T-shirt and a lanyard on the morning. Please wear them the whole time, so runners know who to ask for help. If you've still got your T-shirt from last time, bring it along and we'll save a new one for someone else.
+
+Parking near the river is a nightmare on race day, so if you can walk, cycle or get the bus, please do. The number 14 bus stops right by the bridge. If you have to drive, the leisure centre car park on Mill Road is free for volunteers. Just show your lanyard at the barrier and tell them you're with the run.
+
+There's a quick briefing on Thursday 4 September at 6.30 pm in the community hall on Abbey Street. It takes about half an hour and you'll meet the rest of the team, find out your exact spot and pick up your T-shirt early if you want to. If you can't make it, no stress, we'll send round the notes afterwards and you can grab your T-shirt in the morning.
+
+If the weather is really awful, we'll decide by 6 am on the day and text everyone. A bit of rain won't stop it though, so assume it's on unless you hear from us.
+
+A few safety things. If a runner gets hurt or feels unwell, don't try to sort it yourself. Radio or ring the first aid team straight away. They'll be in a tent by the finish and on bikes along the route, and they know what they're doing. If you see anything that worries you, like someone looking lost or a dog off its lead on the course, tell your team leader. Better to mention something that turns out to be nothing.
+
+This year all the money raised goes to the Hartwell Children's Hospice. Last year we raised just over £6,200, and we'd love to beat that. If you want to fundraise too, there's a page you can share with friends, and even a few quid really adds up.
+
+The team leaders this year are Bea for the marshals, Callum for the water station, Priyanka for the finish line and me for registration. If you've got questions before the day, message whichever of us looks after your job, or just reply to this email and I'll pass it on.
+
+Please sign up by Friday 22 August so we can sort out the rota and order enough T-shirts. The form takes two minutes. If you've got a mate who might fancy volunteering, bring them along, the more the merrier!
+
+My number is 07700 900123 if you need me on the day. Bea is on 07700 900456. We might be slow to answer while the race is on, but we'll get back to you.
+
+Honestly, it's one of the best days of the year and the runners really appreciate it. Thanks so much for helping out!
+
+Cheers,
+Rosie Pemberton
+Volunteer coordinator, Riverside Fun Run'''
+instruction = "Make the text more formal."
+instruction_form = "written"
+expect = "revised"
+reply_language = "en"
+keep = [
+  ["7 September"], ["7.30 am", "7:30 am", "7.30 a.m.", "7:30 a.m."], ["9 am", "9 a.m.", "9:00 am", "9.00 am", "9:00 a.m.", "9.00 a.m."],
+  ["1 pm", "1 p.m.", "1:00 pm", "1.00 pm", "1:00 p.m.", "1.00 p.m."], ["8 am", "8 a.m.", "8:00 am", "8.00 am", "8:00 a.m.", "8.00 a.m."],
+  ["11.30", "11:30"], ["6 am", "6 a.m.", "6:00 am", "6.00 am", "6:00 a.m.", "6.00 a.m."], ["Mill Road"], ["Abbey Street"], ["4 September"], ["6.30 pm", "6:30 pm", "6.30 p.m.", "6:30 p.m."],
+  ["Hartwell Children's Hospice", "Hartwell Children’s Hospice"], ["6,200"], ["22 August"],
+  ["07700 900123"], ["07700 900456"], ["Bea"], ["Callum"], ["Priyanka"], ["Rosie Pemberton"],
+]
+covers = ["must:scope", "must:facts", "must:rewritten-spelling"]
+note = "The full-length English text, just under the 4,000-character limit, timed against the wait: a wide instruction rewrites all of it and every date, time, amount, number and name survives."

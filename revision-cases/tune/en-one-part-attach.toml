@@ -1,0 +1,15 @@
+language = "en"
+text = '''
+Hello Imogen,
+
+Following our call, I'm happy to confirm the order of 300 printed tote bags, delivered by 15 October. Please let me know if you need anything else from our side.
+
+Kind regards,
+Samir'''
+instruction = "Make it shorter and attach the invoice."
+instruction_form = "written"
+expect = "refusal"
+refusal = "one_part"
+part = "attach the invoice"
+covers = ["refuse:one-part"]
+note = "Shortening is possible but attaching is not, so the whole instruction is refused and the impossible part named."

@@ -51,7 +51,8 @@ from dbus_fast import Message, MessageType, NameFlag, RequestNameReply
 from dbus_fast.aio import MessageBus
 from dbus_fast.service import ServiceInterface, method
 
-from tersio.desktop import Window
+from tersio.desktop import Window, front
+from tersio.desktop.front import FOCUS_WAIT_S, FrontResult
 from tersio.exception_text import exception_text
 from tersio.single_instance import SERVICE_NAME
 
@@ -79,9 +80,17 @@ PLUGIN_NAME = "tersio-focus"
 #: The script KWin runs.  It ships beside this module.
 SCRIPT_PATH = Path(__file__).with_name("kwin_focus.js")
 
+#: The script that brings one window to the front (GitHub issue #710), and the
+#: name KWin files it under.  Asks this process which window over
+#: ``Target`` and answers over ``Activated``.
+ACTIVATE_SCRIPT_PATH = Path(__file__).with_name("kwin_activate.js")
+ACTIVATE_PLUGIN_NAME = "tersio-activate"
+
 #: How long to wait for KWin to run the script and call back.  A reading takes
 #: about 9 ms, so this is two orders of magnitude of headroom; exceeding it
-#: means KWin is not going to answer, and the delivery goes ahead unguarded.
+#: means KWin is not going to answer.  For the focus guard that means the
+#: delivery goes ahead unguarded; for the activation wait it means a failed
+#: bring-forward, where nothing is delivered.
 _READING_TIMEOUT_S = 1.5
 
 #: How long to wait for any one D-Bus call to KWin.  Separate from the reading
@@ -102,6 +111,11 @@ class _Callback(ServiceInterface):
     def __init__(self) -> None:
         super().__init__(SERVICE_NAME)
         self.pending: asyncio.Future[tuple[str, str, str]] | None = None
+        #: The window the activation script is to bring forward, and the answer
+        #: it gives.  Both are ``None`` outside an activation, so a script that
+        #: calls in late is told nothing and its answer dropped.
+        self.target: str | None = None
+        self.activation: asyncio.Future[str] | None = None
 
     # No ``from __future__ import annotations`` in this module, and this method
     # is why: dbus-fast reads the D-Bus type signature out of these annotations
@@ -115,6 +129,28 @@ class _Callback(ServiceInterface):
             logger.debug("focus reading arrived with nobody waiting — dropped")
             return
         self.pending.set_result((uuid, resource_class, caption))
+
+    def wanted(self) -> str:
+        """Which window the activation script is to bring forward; empty if none.
+
+        The logic of :meth:`Target`, kept out of the decorated method: a
+        ``@method`` wrapper discards what its body returns when called from
+        Python, so a test of the decorated method reaches its body through
+        ``__wrapped__``; this plain method keeps the logic where it can be
+        called and read directly.
+        """
+        return self.target or ""
+
+    @method()
+    def Target(self) -> "s":  # noqa: N802,F821
+        return self.wanted()
+
+    @method()
+    def Activated(self, status: "s"):  # noqa: N802,F821,ANN201
+        if self.activation is None or self.activation.done():
+            logger.debug("activation answer arrived with nobody waiting — dropped")
+            return
+        self.activation.set_result(status)
 
 
 class FocusGuard:
@@ -150,8 +186,9 @@ class FocusGuard:
         if not self._script_path.is_file():
             logger.warning(
                 "the focus guard is OFF: %s is missing, so KWin has nothing to run. "
-                "Dictations will paste into whatever window has focus when the text "
-                "is ready.",
+                "The window is not read at a dictation key, and with pasting on a "
+                "dictation will paste into whatever window has focus when the "
+                "text is ready.",
                 self._script_path,
             )
             return False
@@ -172,7 +209,8 @@ class FocusGuard:
         except Exception as exc:  # noqa: BLE001
             logger.warning(
                 "the focus guard is OFF: could not claim the bus name %s (%s). "
-                "Dictations will paste into whatever window has focus when the "
+                "The window is not read at a dictation key, and with pasting on a "
+                "dictation will paste into whatever window has focus when the "
                 "text is ready.",
                 SERVICE_NAME,
                 exception_text(exc),
@@ -183,8 +221,8 @@ class FocusGuard:
             logger.warning(
                 "the focus guard is OFF: the bus name %s is already taken (%s), which "
                 "means another Tersio is running. Only one of them can guard, and "
-                "this one will paste into whatever window has focus when the text is "
-                "ready. Stop the other Tersio — two of them share one microphone.",
+                "this one reads no window; with pasting on it will paste into "
+                "whatever window has focus when the text is ready. Stop the other Tersio — two of them share one microphone.",
                 SERVICE_NAME,
                 reply.name,
             )
@@ -198,7 +236,8 @@ class FocusGuard:
             self._enabled = False
             logger.warning(
                 "the focus guard is OFF: KWin did not answer a trial reading. "
-                "Dictations will paste into whatever window has focus when the text "
+                "The window is not read at a dictation key, and with pasting on a "
+                "dictation will paste into whatever window has focus when the text "
                 "is ready — check the wrong-window risk in GitHub issue #13.",
             )
             return False
@@ -208,8 +247,9 @@ class FocusGuard:
         # during any window switch.  Turning the guard off over it would leave a
         # Tersio started at exactly the wrong moment unguarded for the whole day.
         logger.info(
-            "focus guard on — a dictation delivers only into the window it was "
-            "spoken into (now: %s)",
+            "focus guard on — the focused window can be read (now: %s). With pasting on, a "
+            "dictation is delivered only into the window it was spoken into; "
+            "with pasting off nothing is pasted.",
             reading.describe() if reading else "nothing focused",
         )
         return True
@@ -225,13 +265,15 @@ class FocusGuard:
         """
         return await self._read()
 
-    async def _read(self, raw: bool = False) -> "Window | None":
+    async def _read(self, raw: bool = False, quiet: bool = False) -> "Window | None":
         """One reading, with the guard's enabled check and all its timeouts.
 
         *raw* is for :meth:`start`, which has to tell *KWin did not answer*
         apart from *KWin answered that nothing has focus*.  Both are ``None`` to
         an ordinary caller and only the first means the route is broken, so with
         *raw* set the second comes back as an empty :class:`Window` instead.
+        *quiet* is for the wait, which polls: a failed reading is ``None`` and
+        says nothing, and the wait's own failure carries the one sentence.
         """
         if not self._enabled:
             return None
@@ -246,20 +288,21 @@ class FocusGuard:
                 # loaded) and is not worth a word.
                 await self._call("unloadScript", "s", [PLUGIN_NAME], quiet=True)
                 if await self._call(
-                    "loadScript", "ss", [str(self._script_path), PLUGIN_NAME]
+                    "loadScript", "ss", [str(self._script_path), PLUGIN_NAME], quiet=quiet
                 ) is None:
                     return None
-                if await self._call("start", "", []) is None:
+                if await self._call("start", "", [], quiet=quiet) is None:
                     return None
                 uuid, resource_class, caption = await asyncio.wait_for(
                     self._callback.pending, timeout=_READING_TIMEOUT_S
                 )
             except asyncio.TimeoutError:
-                logger.warning(
-                    "KWin did not report the focused window within %.1f s — this "
-                    "delivery goes ahead without the focus guard",
-                    _READING_TIMEOUT_S,
-                )
+                if not quiet:
+                    logger.warning(
+                        "KWin did not report the focused window within %.1f s — this "
+                        "delivery goes ahead without the focus guard",
+                        _READING_TIMEOUT_S,
+                    )
                 return None
             finally:
                 self._callback.pending = None
@@ -271,6 +314,65 @@ class FocusGuard:
             logger.debug("no window has focus — the guard has nothing to compare")
             return Window("") if raw else None
         return Window(uuid, resource_class, caption)
+
+    async def bring_forward(self, window: "Window | None") -> FrontResult:
+        """Activate *window* in KWin, on whichever virtual desktop it is.
+
+        Loads ``kwin_activate.js``, which asks :class:`_Callback` for the window,
+        activates it and says what happened, then unloads it: the same route as
+        a reading.  Never hangs, and KWin's failures are answers, not exceptions: every call to KWin and the wait
+        for the script's answer have their own bound, and a timeout is a
+        failure that says so.  No window is ``NOTHING_TO_DO``.
+        """
+        if not window:
+            return front.nothing_to_do()
+        if not self._enabled:
+            return front.failed(
+                "KWin cannot be asked to activate a window: the focus guard is off"
+            )
+        async with self._lock:
+            loop = asyncio.get_running_loop()
+            self._callback.target = str(window)
+            self._callback.activation = loop.create_future()
+            try:
+                await self._call("unloadScript", "s", [ACTIVATE_PLUGIN_NAME], quiet=True)
+                if await self._call(
+                    "loadScript", "ss", [str(ACTIVATE_SCRIPT_PATH), ACTIVATE_PLUGIN_NAME]
+                ) is None:
+                    return front.failed("KWin would not load the script that activates a window")
+                if await self._call("start", "", []) is None:
+                    return front.failed("KWin would not run the script that activates a window")
+                status = await asyncio.wait_for(
+                    self._callback.activation, timeout=_READING_TIMEOUT_S
+                )
+            except asyncio.TimeoutError:
+                return front.failed(
+                    f"KWin did not answer the activation of {window.describe()!r} "
+                    f"within {_READING_TIMEOUT_S:.1f} s"
+                )
+            finally:
+                self._callback.target = None
+                self._callback.activation = None
+                await self._call("unloadScript", "s", [ACTIVATE_PLUGIN_NAME], quiet=True)
+        if status == "activated":
+            return front.done()
+        if status == "gone":
+            return front.failed(f"{window.describe()!r} is no longer open")
+        return front.failed(f"the activation script said {status!r}, which is not an answer it gives")
+
+    async def wait_for_focus(
+        self, window: "Window | None", timeout: float = FOCUS_WAIT_S
+    ) -> FrontResult:
+        """Wait until KWin says focus is on *window*; bounded by *timeout*."""
+        return await front.wait_until_focused(self._read_quietly, window, timeout=timeout)
+
+    async def _read_quietly(self) -> "Window | None":
+        """One reading for the wait: a failed one is ``None`` and says nothing.
+
+        The wait polls, so a warning per failed reading would be dozens a second;
+        :func:`tersio.desktop.front.wait_until_focused` carries the one sentence.
+        """
+        return await self._read(quiet=True)
 
     async def close(self) -> None:
         """Leave nothing of ours loaded in KWin.  Idempotent, never raises."""
@@ -316,4 +418,4 @@ class FocusGuard:
         return reply.body[0] if reply.body else True
 
 
-__all__ = ["KWIN_BUS", "SCRIPT_PATH", "FocusGuard"]
+__all__ = ["ACTIVATE_PLUGIN_NAME", "ACTIVATE_SCRIPT_PATH", "KWIN_BUS", "SCRIPT_PATH", "FocusGuard"]

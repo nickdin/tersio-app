@@ -989,3 +989,156 @@ def test_deleting_a_key_says_whether_there_was_one_and_forgets_it_in_this_proces
 def test_a_store_that_cannot_be_asked_raises_rather_than_answering_false() -> None:
     with pytest.raises(secretstore.SecretStoreError):
         secretstore.delete("ANTHROPIC_API_KEY", service=_Keyring(set(), locked={"ANTHROPIC_API_KEY"}))
+
+
+# ---------------------------------------------------------------------------
+# --force says what it replaced (#559)
+# ---------------------------------------------------------------------------
+
+_LOGIN_ENTRY = "Login entry"
+_REGISTRATION = "Registration with the desktop portal"
+
+
+def _line_starting(output: str, label: str) -> str:
+    """The one printed line that starts with ``label``, or a failure naming what was printed."""
+    lines = [line for line in output.splitlines() if line.startswith(f"{label}:")]
+    assert len(lines) == 1, f"expected one {label!r} line, got {lines!r} in:\n{output}"
+    return lines[0]
+
+
+def _entry_starting(command: str) -> str:
+    """A desktop entry another road might have written: it starts ``command``."""
+    return f"[Desktop Entry]\nType=Application\nName=Tersio\nExec={command}\n"
+
+
+@pytest.mark.parametrize("label", [_LOGIN_ENTRY, _REGISTRATION])
+def test_force_over_the_packages_entry_names_it_and_the_clones_run_sh(
+    sandbox: Sandbox, label: str
+) -> None:
+    """Break: ``write_entry`` back to its one ``wrote`` wording, which says nothing about the old command.
+
+    The expected line is written from the ticket (#559), not computed by the script.
+    """
+    entry = sandbox.autostart_entry if label == _LOGIN_ENTRY else sandbox.applications_entry
+    entry.parent.mkdir(parents=True)
+    entry.write_text(_entry_starting("tersio"))
+
+    result = sandbox.run("--force")
+
+    assert result.exit_code == 0, result.output
+    assert _line_starting(result.stdout, label) == (
+        f"{label}: replaced the one that started tersio; it now starts {sandbox.repo}/run.sh"
+    )
+    assert entry.read_text() == sandbox.printed_entry(), "what is written must not change"
+
+
+def test_force_over_an_entry_with_no_exec_line_says_so(sandbox: Sandbox) -> None:
+    """Break: an entry with no ``Exec`` line reported as ``wrote``, or as replacing an empty command."""
+    sandbox.autostart_entry.parent.mkdir(parents=True)
+    sandbox.autostart_entry.write_text("[Desktop Entry]\nName=edited by hand\n")
+
+    result = sandbox.run("--force")
+
+    assert result.exit_code == 0, result.output
+    assert _line_starting(result.stdout, _LOGIN_ENTRY) == (
+        f"{_LOGIN_ENTRY}: replaced one that started nothing (no Exec line); "
+        f"it now starts {sandbox.repo}/run.sh"
+    )
+
+
+def test_the_package_road_over_the_clones_entry_names_run_sh_and_tersio(sandbox: Sandbox) -> None:
+    """Break: the package road keeping the one ``wrote`` wording, or showing the clone's path in its quotes.
+
+    The clone's own install writes the entry first, so the old ``Exec`` is the
+    one the script really produced (``Exec="<repo>/run.sh"``).
+    """
+    first = sandbox.run()
+    assert first.exit_code == 0, first.output
+    assert f'Exec="{sandbox.repo}/run.sh"' in sandbox.autostart_entry.read_text()
+
+    result = sandbox.run("--force", FAKE_SETUP_DONE="1", FAKE_RUNNING="0", **sandbox.package_road())
+
+    assert result.exit_code == 0, result.output
+    for label in (_LOGIN_ENTRY, _REGISTRATION):
+        assert _line_starting(result.stdout, label) == (
+            f"{label}: replaced the one that started {sandbox.repo}/run.sh; it now starts tersio"
+        )
+    assert "Exec=tersio\n" in sandbox.autostart_entry.read_text()
+
+
+def test_a_rewrite_that_starts_the_same_command_keeps_the_wrote_wording(sandbox: Sandbox) -> None:
+    """Guard: naming the old command on a same-``Exec`` rewrite would turn this red.
+
+    Passes on the base too: it says what still holds, that a changed comment is
+    not a changed command.
+    """
+    first = sandbox.run()
+    assert first.exit_code == 0, first.output
+    stale = sandbox.autostart_entry.read_text().replace("[Desktop Entry]", "[Desktop Entry]\n# an earlier release's comment", 1)
+    sandbox.autostart_entry.write_text(stale)
+    sandbox.applications_entry.write_text(stale)
+
+    result = sandbox.run(FAKE_SETUP_DONE="1", FAKE_RUNNING="0")
+
+    assert result.exit_code == 0, result.output
+    assert _line_starting(result.stdout, _LOGIN_ENTRY) == f"{_LOGIN_ENTRY}: wrote {sandbox.autostart_entry}"
+    assert _line_starting(result.stdout, _REGISTRATION) == f"{_REGISTRATION}: wrote {sandbox.applications_entry}"
+
+
+def test_a_first_write_and_an_identical_file_keep_their_wording(sandbox: Sandbox) -> None:
+    """Guard: ``replaced`` on a first write or an identical file would turn this red."""
+    first = sandbox.run()
+    again = sandbox.run(FAKE_SETUP_DONE="1", FAKE_RUNNING="0")
+
+    assert _line_starting(first.stdout, _LOGIN_ENTRY) == f"{_LOGIN_ENTRY}: wrote {sandbox.autostart_entry}"
+    assert _line_starting(again.stdout, _LOGIN_ENTRY) == f"{_LOGIN_ENTRY}: found at {sandbox.autostart_entry}"
+
+
+def test_force_over_an_entry_with_an_empty_exec_line_says_so(sandbox: Sandbox) -> None:
+    """Break (#569): an empty ``Exec=`` reported as ``replaced the one that started ;``, naming nothing."""
+    sandbox.autostart_entry.parent.mkdir(parents=True)
+    sandbox.autostart_entry.write_text("[Desktop Entry]\nExec=\n")
+
+    result = sandbox.run("--force")
+
+    assert result.exit_code == 0, result.output
+    assert _line_starting(result.stdout, _LOGIN_ENTRY) == (
+        f"{_LOGIN_ENTRY}: replaced one that started nothing (empty Exec line); "
+        f"it now starts {sandbox.repo}/run.sh"
+    )
+
+
+def test_a_crlf_copy_of_the_same_entry_keeps_the_wrote_wording(sandbox: Sandbox) -> None:
+    """Break (#570): a CRLF copy starting the same command reported as replacing another one, ``\\r`` in the line."""
+    first = sandbox.run()
+    assert first.exit_code == 0, first.output
+    crlf = sandbox.autostart_entry.read_text().replace("\n", "\r\n")
+    sandbox.autostart_entry.write_bytes(crlf.encode())
+    sandbox.applications_entry.write_bytes(crlf.encode())
+
+    result = sandbox.run("--force", FAKE_SETUP_DONE="1", FAKE_RUNNING="0")
+
+    assert result.exit_code == 0, result.output
+    assert "\r" not in result.stdout
+    assert _line_starting(result.stdout, _LOGIN_ENTRY) == f"{_LOGIN_ENTRY}: wrote {sandbox.autostart_entry}"
+    assert _line_starting(result.stdout, _REGISTRATION) == f"{_REGISTRATION}: wrote {sandbox.applications_entry}"
+
+
+@pytest.mark.parametrize("folder", ["50%", 'say"hi"', "back\\slash"])
+def test_the_replaced_line_names_paths_as_they_are_on_disk(tmp_path: Path, tools: Path, folder: str) -> None:
+    """Break (#571): the Desktop Entry's escaped form (``50%%``) shown as the path, in the old or the new command."""
+    box = Sandbox(tmp_path / folder, tools)
+    box.autostart_entry.parent.mkdir(parents=True)
+    box.autostart_entry.write_text("[Desktop Entry]\nExec=tersio\n")
+
+    over_package = box.run("--force")
+    assert over_package.exit_code == 0, over_package.output
+    assert _line_starting(over_package.stdout, _LOGIN_ENTRY) == (
+        f"{_LOGIN_ENTRY}: replaced the one that started tersio; it now starts {box.repo}/run.sh"
+    )
+
+    over_clone = box.run("--force", FAKE_SETUP_DONE="1", FAKE_RUNNING="0", **box.package_road())
+    assert over_clone.exit_code == 0, over_clone.output
+    assert _line_starting(over_clone.stdout, _LOGIN_ENTRY) == (
+        f"{_LOGIN_ENTRY}: replaced the one that started {box.repo}/run.sh; it now starts tersio"
+    )

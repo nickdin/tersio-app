@@ -1,0 +1,16 @@
+language = "en"
+instruction = "translate this into Swedish but keep the plan names in English"
+instruction_form = "written"
+expect = "revised"
+reply_language = "sv"
+unchanged = []
+keep = ["Starter", "Team Plus", "12", "30", "25"]
+never = []
+covers = ["must:language", "must:facts", "must:given"]
+note = "A translation is the one instruction that changes the language; the plan names, prices and user counts survive it, and nothing about the plans is added."
+text = '''
+Our two plans:
+Starter: €12 a month, up to 3 users.
+Team Plus: €30 a month, up to 25 users, with priority support.
+Both plans can be cancelled at any time.
+'''

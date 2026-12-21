@@ -98,12 +98,11 @@ from collections.abc import Iterator, Sequence
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Protocol, TextIO
 
-import numpy as np
-
 from tersio import road
 from tersio.exception_text import exception_text
 
 if TYPE_CHECKING:
+    import numpy as np
     from faster_whisper import WhisperModel  # noqa: F401
 
 logger = logging.getLogger(__name__)
@@ -782,6 +781,11 @@ class Transcriber:
         if audio is None or len(audio) == 0:
             logger.debug("transcribe() got empty audio — returning nothing")
             return Transcription("", model=self._model_id)
+
+        # Imported when first needed: the config reads two model names from this
+        # module, so a module-level import would load numpy for every command
+        # that reads the config.
+        import numpy as np  # noqa: PLC0415
 
         # Integer samples are refused rather than converted.  `astype(float32)`
         # on int16 would succeed and leave the samples in the ±32768 range

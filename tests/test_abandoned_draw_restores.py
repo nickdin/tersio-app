@@ -91,6 +91,11 @@ class FakeWindow:
     def get_visible(self) -> bool:
         return self.visible
 
+    def set_focus(self, widget) -> None:  # noqa: ANN001
+        # Which widget inside the window gets the keys (#444): the box's
+        # show puts it on the text field every time.
+        self.focus = widget
+
 
 def _real_drawing():  # noqa: ANN202
     """The real ``GtkBox`` methods, over fake widgets that remember."""
@@ -144,9 +149,14 @@ def _real_drawing():  # noqa: ANN202
     drawing._mark.visible = False
     drawing._buttons = None
     # Entering and leaving (#401), with nothing to wait for: a leave runs its
-    # finish at once, which is the box's behaviour with animations off.
+    # finish at once, which is the box's behaviour with animations off.  No
+    # other surface is ever leaving here, so the on-demand box's call to end
+    # their leaves (#444) has nothing to do; `tests/test_sign_gone_before_box.py`
+    # drives it over the real `_Motion`.
     drawing._motion = SimpleNamespace(
-        arriving=lambda animate: None, leave=lambda animate, finish: finish()
+        arriving=lambda animate: None,
+        leave=lambda animate, finish: finish(),
+        end_the_other_leaves=lambda: None,
     )
     return drawing, window
 

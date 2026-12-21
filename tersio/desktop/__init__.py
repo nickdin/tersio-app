@@ -1,6 +1,6 @@
-"""The desktop layer: the four things Linux never standardised, behind one surface.
+"""The desktop layer: the five things Linux never standardised, behind one surface.
 
-ADR-0003 is the decision and GitHub issue #96 the spec.  Tersio needs four
+ADR-0003 is the decision and GitHub issue #96 the spec.  Tersio needs five
 things an ordinary window never asks for, and every desktop provides them
 differently:
 
@@ -10,8 +10,12 @@ differently:
    :func:`box_surface` and :func:`profile_window_surface`: the sign, the box
    and the profile window.
 3. **Which window has focus**, as an identity that can be compared later —
-   :attr:`Desktop.focus`, answering :class:`Window`.
+   :attr:`Desktop.focus`, answering :class:`Window` — **and bring a window to
+   the front** and wait for focus to arrive (:meth:`Focus.bring_forward`,
+   :meth:`Focus.wait_for_focus`, GitHub issue #710).
 4. **Put this text into the focused window** — :attr:`Desktop.delivery`.
+5. **Read the text marked anywhere** — :attr:`Desktop.read_marked_text`,
+   answering :data:`MarkedText` (GitHub issue #626, for the revision).
 
 Everything else in Tersio — the microphone, both speech models, the cleanup,
 the tray icon, notifications, the key storage — is already portable and never
@@ -42,10 +46,17 @@ do there, and must not pretend a consent step happened.
 from __future__ import annotations
 
 import logging
+import sys
 from collections.abc import Awaitable, Callable, Sequence
 from dataclasses import dataclass
+from pathlib import Path
 from typing import TYPE_CHECKING, Protocol
 
+from tersio.desktop.front import (
+    FOCUS_WAIT_S,
+    FrontOutcome,
+    FrontResult,
+)
 from tersio.exception_text import exception_text
 
 if TYPE_CHECKING:
@@ -141,6 +152,19 @@ class Signals(Protocol):
         ...
 
 
+class TerminalNotFound(DesktopError):
+    """No terminal could be found, or the one found would not start (#699).
+
+    A named failure, never a silent nothing: the message says what was looked
+    for, and the caller turns it into a card that gives the command to copy.
+    """
+
+
+def cannot_open_terminal(command: str, folder: "Path | None") -> None:  # noqa: ARG001
+    """The answer of a desktop nobody taught to open a terminal: said, not skipped."""
+    raise TerminalNotFound("this desktop has no way for Tersio to open a terminal")
+
+
 class Hotkeys(Protocol):
     """Capability 1: Tersio's shortcuts, claimed and listened to."""
 
@@ -148,12 +172,26 @@ class Hotkeys(Protocol):
         """Claim every shortcut.  Raises :class:`DesktopError` if refused."""
         ...
 
-    def reset(self, shortcut_id: str, generation: "int | None" = None) -> None:
+    def held(self, shortcut_id: str) -> bool:
+        """Whether one shortcut's key is down right now."""
+        ...
+
+    def release_loss_modifiers(self, shortcut_id: str) -> frozenset[str]:
+        """The modifiers whose release first loses this key's release here.
+
+        Named as the XDG shortcut spec does (``CTRL``, ``ALT``, ``SHIFT``,
+        ``LOGO``).  Empty where every release arrives, and for a key with no
+        modifier: then :meth:`held` can be believed as it stands.
+        """
+        ...
+
+    def reset(self, shortcut_id: str, generation: "int | None" = None) -> "bool | None":
         """Tell one shortcut's gesture that a dictation it reported is over.
 
         Either a start the caller refused, or a dictation ended without the key
         saying so.  *generation* names the start being reset; a later start
-        makes the reset do nothing.
+        makes the reset do nothing, and then the answer is ``False`` (GitHub
+        issue #733); ``True`` says it applied.
         """
         ...
 
@@ -180,6 +218,34 @@ class Focus(Protocol):
 
     async def current(self) -> "Window | None":
         """The window with focus now, or ``None`` if that is unknown."""
+        ...
+
+    async def bring_forward(self, window: "Window | None") -> FrontResult:
+        """Put *window* in front of the others, switching workspace if it must.
+
+        *window* is a reading of :meth:`current`, usually an earlier one.  Never
+        raises for a desktop's failure and never hangs: a desktop that does not
+        answer within its bound is a ``FAILED`` result saying so (GitHub issue
+        #710).  A bug in Tersio's own code propagates rather than hiding as one.
+
+        * ``NOTHING_TO_DO`` for no window — **unknown is not a failure**.
+        * ``FAILED`` for a window the desktop could not bring forward: gone,
+          refused, or not answering.
+        * ``DONE`` when the desktop took the request.  That is not yet proof the
+          window has focus; :meth:`wait_for_focus` is.
+        """
+        ...
+
+    async def wait_for_focus(
+        self, window: "Window | None", timeout: float = FOCUS_WAIT_S
+    ) -> FrontResult:
+        """Wait, at most *timeout* seconds, until focus is on *window*.
+
+        ``DONE`` once focus is on it, ``NOTHING_TO_DO`` for no window, ``FAILED``
+        — with what was seen — when it is not within the bound.  No fixed sleep
+        and no unbounded wait.  A desktop's failure is an answer, never an
+        exception; a bug in Tersio's own code propagates.
+        """
         ...
 
     async def close(self) -> None:
@@ -287,6 +353,56 @@ async def recheck_nothing() -> "MissingHotkeys | None":
 
 
 @dataclass(frozen=True)
+class Marked:
+    """Capability 5's first answer: the text most recently marked, whole."""
+
+    text: str
+
+
+@dataclass(frozen=True)
+class NothingMarked:
+    """Capability 5's second answer: nothing is marked anywhere.
+
+    Also what a read answers when the desktop's middle-click setting could not
+    be read: **unknown is not off**, as the focus guard's rule is, and the
+    user is not told to change a setting nobody saw switched off.
+    """
+
+
+@dataclass(frozen=True)
+class MiddleClickOff:
+    """Capability 5's third answer: the read came back empty, and the desktop's
+    middle-click paste is switched off, which empties it whatever is marked.
+
+    *setting* is the desktop's own name for the switch, ready to show the user
+    as it is; nothing above the layer names it or knows which desktop it is.
+    """
+
+    setting: str
+
+
+@dataclass(frozen=True)
+class Unreadable:
+    """Capability 5's fourth answer: the marked text could not be read.
+
+    *reason* says why, in words for the log and the user.  A read that ran out
+    of time is this, never :class:`NothingMarked`: a read that did not finish
+    has not seen that nothing is marked.
+    """
+
+    reason: str
+
+
+#: What :attr:`Desktop.read_marked_text` answers: exactly one of the four.
+MarkedText = Marked | NothingMarked | MiddleClickOff | Unreadable
+
+
+async def cannot_read_marked_text() -> MarkedText:
+    """The answer of a desktop with no way to read marked text: said, not empty."""
+    return Unreadable("this desktop has no way for Tersio to read the marked text")
+
+
+@dataclass(frozen=True)
 class Desktop:
     """One desktop's implementation of the layer, as :func:`detect` found it."""
 
@@ -327,6 +443,23 @@ class Desktop:
     #: desktop that does answers ``True``.  **Defaults to ``False``, the
     #: exclusive box**: a desktop nobody measured keeps today's behaviour.
     box_keyboard_on_demand: bool = False
+    #: Capability 5: read the text most recently marked in any window, at the
+    #: moment it is asked, with no dialog, no focus change and the clipboard
+    #: untouched (GitHub issue #626).  Answers one of the four
+    #: :data:`MarkedText` answers and never raises; bounded by the desktop, so
+    #: it answers within a few seconds.  Defaults to
+    #: :func:`cannot_read_marked_text`, the honest answer of a desktop nobody
+    #: taught to read it.
+    read_marked_text: Callable[[], Awaitable[MarkedText]] = cannot_read_marked_text
+    #: Capability 6: open a terminal window running *command* in *folder*
+    #: (``None``: wherever the terminal starts), left open when the command ends
+    #: so its output can be read (GitHub issue #699).  Returns once the terminal
+    #: has been started, never waiting for the command.  **Raises
+    #: :class:`TerminalNotFound`** when no terminal can be found or started,
+    #: which the caller turns into a card; never does nothing.  Blocking but
+    #: quick: a program lookup and a spawn.  Defaults to
+    #: :func:`cannot_open_terminal`.
+    open_terminal: Callable[["str", "Path | None"], None] = cannot_open_terminal
 
 
 class _Implementation(Protocol):
@@ -434,23 +567,51 @@ def profile_window_surface() -> type:
     return GtkProfileWindow
 
 
+def stop_drawing_thread(timeout_s: "float | None" = None) -> bool:
+    """Stop the thread that draws the surfaces, if one was started (issue #691).
+
+    Returns whether nothing is left running: ``True`` when the thread ended
+    within the bound, and also when no thread was ever started.  **It never
+    starts one, and never loads GTK to ask**: a run that built no surface never
+    imported the drawing module, and then there is nothing to stop.  ``False``
+    is a thread that did not end in time; the caller ends the process without
+    the interpreter's shutdown.
+    """
+    layershell = sys.modules.get("tersio.desktop.layershell")
+    if layershell is None:
+        return True
+    return layershell.stop_gtk_thread(timeout_s)
+
+
 __all__ = [
     "DeliveryError",
     "Delivery",
     "Desktop",
     "DesktopError",
     "DesktopTimeout",
+    "FOCUS_WAIT_S",
     "Focus",
+    "FrontOutcome",
+    "FrontResult",
     "Hotkeys",
     "HotkeysFactory",
+    "Marked",
+    "MarkedText",
+    "MiddleClickOff",
     "MissingHotkeys",
     "NoDesktop",
+    "NothingMarked",
     "Signals",
+    "TerminalNotFound",
+    "Unreadable",
     "Window",
     "box_surface",
+    "cannot_open_terminal",
+    "cannot_read_marked_text",
     "detect",
     "nothing_missing",
     "profile_window_surface",
     "recheck_nothing",
     "sign_surface",
+    "stop_drawing_thread",
 ]

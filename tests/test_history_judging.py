@@ -16,6 +16,7 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import json
+import logging
 import subprocess
 import sys
 import threading
@@ -524,7 +525,7 @@ def test_a_part_with_no_marker_judges_nothing_and_says_so(
 def _row(judgment: "str | None", fresh: bool = True) -> HistoryRow:
     return HistoryRow(
         stamp="s", when=NOW, text="t", language="sv", mode="cleaned", judgment=judgment,
-        fresh=fresh, late=False, audio_path="/nowhere.wav", recording=False,
+        fresh=fresh, late=False, audio_path="/nowhere.wav", recording=False, heard=None,
     )
 
 
@@ -572,7 +573,12 @@ class SearchEntry(Entry):
     pass
 
 
+class Frame(Widget):
+    pass
+
+
 Gtk.SearchEntry = SearchEntry
+Gtk.Frame = Frame
 SelectionMode.NONE = "none"
 Stack.get_visible_child_name = lambda self: self.props.get("set_visible_child_name")
 Window.get_visible = lambda self: True
@@ -598,7 +604,7 @@ def row(n, judgment, *, fresh=True, recording=False):
     return H.HistoryRow(
         stamp="stamp-%d" % n, when=NOW - timedelta(minutes=n), text="text %d" % n,
         language="sv", mode="cleaned", judgment=judgment, fresh=fresh, late=False,
-        audio_path="/nowhere/%d.wav" % n, recording=recording,
+        audio_path="/nowhere/%d.wav" % n, recording=recording, heard=None,
     )
 
 
@@ -662,7 +668,49 @@ def fields(listrow):
     return [w for w in walk(listrow) if isinstance(w, TextView)]
 
 
+def frames(listrow):
+    return [w for w in walk(listrow) if isinstance(w, Frame)]
+
+
+def deadlines(listrow):
+    return [
+        w.text for w in walk(listrow)
+        if isinstance(w, Label) and not isinstance(w, Button) and w.text.startswith("Can be changed")
+    ]
+
+
+facts["frames"] = [
+    [[isinstance(c, TextView) for c in f.children] for f in frames(r)] for r in history_rows()
+]
+facts["deadlines"] = [deadlines(r) for r in history_rows()]
 facts["buttons"] = [buttons(r) for r in history_rows()]
+
+
+def facts_line(listrow, when_words):
+    """The horizontal box whose first child is the label holding the row's time words."""
+    return [
+        b for b in walk(listrow)
+        if isinstance(b, Box) and b.children and isinstance(b.children[0], Label)
+        and not isinstance(b.children[0], Button) and b.children[0].text == when_words
+    ]
+
+
+def last_child_text(box):
+    last = box.children[-1]
+    return last.text if isinstance(last, Label) else None
+
+
+facts["facts_lines"] = [
+    [[last_child_text(b) for b in facts_line(r, row_.when_words)], [len(b.children) for b in facts_line(r, row_.when_words)]]
+    for r, row_ in zip(history_rows(), part.rows)
+]
+facts["deadline_holders"] = [
+    [
+        len([c for c in b.children if isinstance(c, Label) and c.text.startswith("Can be changed")])
+        for b in walk(r) if isinstance(b, Box)
+    ]
+    for r in history_rows()
+]
 facts["fields"] = [len(fields(r)) for r in history_rows()]
 
 # ---- a press on Wrong names the dictation
@@ -702,11 +750,70 @@ drawing._history_redraw()
 (field_back,) = fields(history_rows()[0])
 facts["after_it_is_gone"] = field_back.buffer.text
 
+# ---- the editable row's facts line, deadline included, and the list's choice (#575)
+# Every word is 10 px a character wide and the font's average character 8 px,
+# so the room asked for is 320 px.  Row 1 alone: Copy | Wrong | Play is
+# 40 + 4 + 50 + 4 + 40 = 138 px; its facts line in one line is
+# 2026-12-02 14:59 (160) + 8 + sv (20) + 8 + cleaned (70) + 8 +
+# Can be changed until 15:59 (260) = 534 px.  The threshold is
+# 138 + 12 + 534 = 684 px.
+part.rows = [row(1, "unjudged", recording=True)]
+drawing._history_redraw()
+(editable_facts,) = [
+    w for w in walk(history_rows()[0])
+    if isinstance(w, FlowBox) and w.children and getattr(w.children[0], "text", "").startswith("2026-")
+]
+facts["deadline_fact"] = {
+    "text": editable_facts.children[-1].text,
+    "wraps": bool(editable_facts.children[-1].props.get("set_wrap")),
+    "valign": editable_facts.children[-1].props.get("set_valign"),
+    "halign": editable_facts.children[-1].props.get("set_halign"),
+}
+Label.measure = lambda self, orientation, for_size: (0, 10 * len(self.text), -1, -1)
+ROW_WIDTH = [0]
+Box.get_width = lambda self: ROW_WIDTH[0]
+ListBox.do_size_allocate = lambda self, width, height, baseline: None
+
+
+class Metrics:
+    def get_approximate_char_width(self):
+        return 8 * 1024
+
+
+class PangoContext:
+    def get_metrics(self, font, language):
+        return Metrics()
+
+
+ListBox.get_pango_context = lambda self: PangoContext()
+(the_list,) = find(history_page, ListBox)
+
+
+def stands_at(width):
+    ROW_WIDTH[0] = width
+    the_list.do_size_allocate(width, 400, -1)
+    run_idle()
+    (copy,) = [b for b in walk(history_rows()[0]) if isinstance(b, Button) and b.text == "Copy"]
+    (line,) = [w for w in walk(history_rows()[0]) if copy in w.children]
+    return line.props.get("set_orientation", "vertical")
+
+
+facts["editable_row_stands"] = [[w, stands_at(w)] for w in (684, 683)]
+
 # ---- a part that cannot judge draws copy and play only
+part.rows = [
+    row(1, "unjudged", recording=True),
+    row(2, "never_shown"),
+    row(3, "wrong"),
+    row(4, "unjudged", fresh=False),
+    row(5, None),
+]
 part.judging = False
 drawing._history_redraw()
 facts["buttons_without_judging"] = [buttons(r) for r in history_rows()]
 facts["fields_without_judging"] = [len(fields(r)) for r in history_rows()]
+facts["frames_without_judging"] = [len(frames(r)) for r in history_rows()]
+facts["deadlines_without_judging"] = [deadlines(r) for r in history_rows()]
 print(json.dumps(facts))
 '''
 
@@ -745,6 +852,16 @@ def test_only_a_row_that_can_be_edited_has_a_field_for_its_text(drawn: dict) -> 
     assert drawn["fields"] == [1, 0, 0, 0, 0]
 
 
+def test_only_an_editable_row_carries_the_frame_and_the_deadline_words(drawn: dict) -> None:
+    """The frame holds the field and the words give the deadline on the editable
+    row only (row 1, dictated 14:59 on a +02:00 clock: 15:59); the never-shown,
+    thumbed-down, old and unjudged rows carry neither.  Breaks it catches: the
+    frame or the words put on every row, or on none, or a frame that does not
+    hold the field."""
+    assert drawn["frames"] == [[[True]], [], [], [], []]
+    assert drawn["deadlines"] == [["Can be changed until 15:59"], [], [], [], []]
+
+
 def test_wrong_names_the_dictation_pressed(drawn: dict) -> None:
     assert drawn["wrong_pressed"] == [["thumbs_down", "stamp-1"]]
 
@@ -766,3 +883,73 @@ def test_an_edit_not_yet_copied_survives_a_redraw_and_is_let_go_when_it_is_the_r
 def test_a_part_that_cannot_judge_is_drawn_with_copy_and_play_only(drawn: dict) -> None:
     assert drawn["fields_without_judging"] == [0, 0, 0, 0, 0]
     assert all("Wrong" not in buttons for buttons in drawn["buttons_without_judging"])
+
+
+def test_the_deadline_words_end_the_facts_line_and_no_other_box_holds_them(drawn: dict) -> None:
+    """The editable row's facts line (the box that starts with the time words) ends with
+    `Can be changed until 15:59`, and that is the only box in the row holding it (#567).
+    Breaks it catches: the label appended under the actions, above the text, in the
+    words box after the facts line, or inserted before the tags."""
+    last, sizes = drawn["facts_lines"][0]
+    assert last == ["Can be changed until 15:59"]
+    assert sizes == [4]
+    assert sum(drawn["deadline_holders"][0]) == 1
+    # the other rows' facts lines end with their mode tag (`cleaned`), no deadline
+    for ended, _ in drawn["facts_lines"][1:]:
+        assert ended == ["cleaned"]
+
+
+def test_the_deadline_is_one_unbreakable_fact_centred_at_the_start_of_its_place(
+    drawn: dict,
+) -> None:
+    """Breaks it catches (#575): the deadline drawn as a wrapping label again,
+    which broke `Can be changed until 11:55` over four lines at 564 px; or
+    left to fill its place, top to bottom or side to side, instead of standing
+    as one piece on the facts line."""
+    assert drawn["deadline_fact"] == {
+        "text": "Can be changed until 15:59", "wraps": False, "valign": "center", "halign": "start",
+    }
+
+
+def test_an_editable_rows_facts_line_with_its_deadline_decides_the_line(drawn: dict) -> None:
+    """Break it catches (#575): the deadline left out of the facts line the list
+    measures (appended beside it, or the row tracked with another box), which
+    leaves 258 px of facts under the 320 px room and puts the buttons in a line
+    at 683 px while `Can be changed until 15:59` wraps beside them.  684 px is
+    the threshold the stand-in's widths give for the editable row alone."""
+    assert drawn["editable_row_stands"] == [[684, "horizontal"], [683, "vertical"]]
+
+
+def test_a_fresh_editable_row_in_a_window_with_no_marker_stays_plain(drawn: dict) -> None:
+    """Row 1 is fresh, judged-able and has an audio file, yet in a window whose part
+    cannot judge (no marker) it has no frame and no deadline words (#568).  Break it
+    catches: dropping `judging and` from the editable condition in `_history_row`."""
+    assert drawn["frames_without_judging"] == [0, 0, 0, 0, 0]
+    assert drawn["deadlines_without_judging"] == [[], [], [], [], []]
+
+
+# ---------------------------------------------------------------------------
+# A loop that would not run the press (#578)
+# ---------------------------------------------------------------------------
+
+
+def test_wrong_pressed_after_the_loop_stopped_says_so(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    """Break it catches: only *Copy* asking whether the loop runs, so *Wrong* on
+    a stopped loop is dropped without a word."""
+    stopped = asyncio.new_event_loop()
+    try:
+        made = _World(tmp_path, stopped)
+        made.listing(_dictation_line(FRESH, "words"), _verdict_line(FRESH, VERDICT_COPIED))
+        before = made.fingerprint()
+
+        with caplog.at_level(logging.ERROR, logger="tersio.history_window"):
+            made.part.thumbs_down(_stamp(FRESH))
+
+        assert made.part.snapshot().notice == history_window.NOT_RUNNING
+        (error,) = [r for r in caplog.records if r.levelno == logging.ERROR]
+        assert "has stopped" in error.getMessage()
+        assert made.fingerprint() == before
+    finally:
+        stopped.close()

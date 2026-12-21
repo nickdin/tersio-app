@@ -30,7 +30,8 @@ first cleaned dictation instead of at startup, where the app would be dead.
 **Everything except the API call itself is provider-independent**: the system
 prompt, the delimiter-framed user prompt and all three output guards are
 assembled and applied in one place, so the two providers cannot drift into
-cleaning differently.  The dispatch is one ``if`` in :meth:`Cleaner.clean`.
+cleaning differently.  The dispatch is one ``if`` in :meth:`Cleaner._send`,
+which the revision call (:meth:`Cleaner.revise`) shares.
 
 **Privacy:** the provider decides who receives the dictated text.  Switching to
 OpenRouter adds a third party -- OpenRouter itself, plus whichever vendor hosts
@@ -192,6 +193,9 @@ reaches both languages (:func:`guard_freedom`) — so legitimately rewritten
 high-freedom output is not incorrectly rejected.  The ALL CAPS guard is invariant (always fires
 regardless of freedom).  Guard trigger raises :class:`CleanerError` → same
 fallback as a network error.
+
+The guards, their thresholds, :class:`CleanerError` and the parsing of a
+provider's reply live in :mod:`tersio.cleanup_reply`.
 """
 
 from __future__ import annotations
@@ -199,12 +203,35 @@ from __future__ import annotations
 import ipaddress
 import logging
 import os
-import re
+import threading
 from typing import TYPE_CHECKING, Any
 from urllib.parse import urlsplit
 
 from tersio import road, secretstore
+from tersio.cleanup_reply import (
+    _ECHO_RUN_CHARS,  # noqa: F401 -- re-exported: read from this module
+    _ERROR_MESSAGE_LIMIT,  # noqa: F401 -- re-exported: read from this module
+    CleanerError,
+    ReplyCut,
+    UnusableReply,
+    _check_output_guards,
+    _parse_openrouter_response,
+    _sdk_error_detail,
+)
 from tersio.exception_text import exception_text
+from tersio.revision_prompt import (
+    REVISION_MAX_TOKENS,
+    REVISION_PROMPT,
+    build_revision_user_prompt,
+    revision_timeout,
+)
+from tersio.revision_reply import (
+    BROKEN_CUT,
+    BROKEN_UNUSABLE,
+    Broken,
+    RevisionReply,
+    read_revision_reply,
+)
 
 if TYPE_CHECKING:
     from tersio.config import Config, Profile
@@ -337,6 +364,59 @@ def _import_anthropic() -> Any:
     return anthropic
 
 
+#: The thread :func:`load_anthropic_ahead` started, for the program's exit to ask.
+_loading: threading.Thread | None = None
+
+
+def load_anthropic_ahead(cfg: "Config") -> None:
+    """Start loading the ``anthropic`` SDK in the background, if *cfg* uses it.
+
+    The import takes a second or more on a busy machine, and without this the
+    first cleaned or translated dictation after a start waits for it (GitHub
+    issue #599).  A dictation that arrives while the thread is still importing
+    waits for the rest, on Python's own import lock.  No key is read, no client
+    is made and no connection is opened.
+
+    A daemon thread, and deliberately not the event loop's executor:
+    ``asyncio.run`` waits for that executor at shutdown, so a quit during the
+    import would be held up by it.  The interpreter must not shut down around
+    it either: see :func:`anthropic_still_loading`.
+    """
+    global _loading  # noqa: PLW0603
+    if normalise_provider(cfg.cleanup_provider) != PROVIDER_ANTHROPIC:
+        return
+    _loading = threading.Thread(
+        target=_load_anthropic, name="tersio-load-anthropic", daemon=True
+    )
+    _loading.start()
+
+
+def anthropic_still_loading() -> bool:
+    """Whether the thread of :func:`load_anthropic_ahead` is still importing.
+
+    The program's exit asks (``tersio/__main__.py``): an interpreter that shuts
+    down while a thread is inside the library's compiled import can abort the
+    process (GitHub issue #604).
+    """
+    return _loading is not None and _loading.is_alive()
+
+
+def _load_anthropic() -> None:
+    """The thread's body: import, and say so if it cannot be done.
+
+    Nothing else follows from a failure here.  The next cleanup imports again
+    and reports a missing library in its own words (:meth:`Cleaner._call_anthropic`).
+    """
+    try:
+        _import_anthropic()
+    except Exception as exc:  # noqa: BLE001 - a broken install raises anything
+        logger.warning(
+            "the anthropic library could not be loaded ahead of the first "
+            "cleanup: %s",
+            exception_text(exc),
+        )
+
+
 def _import_httpx() -> Any:
     """Import and return the ``httpx`` module.
 
@@ -349,58 +429,6 @@ def _import_httpx() -> Any:
     import httpx  # noqa: PLC0415
 
     return httpx
-
-# ---------------------------------------------------------------------------
-# Guard thresholds (base values — tight, suitable for freedom 0-1)
-# ---------------------------------------------------------------------------
-
-# ALL CAPS guard: fraction of uppercase non-whitespace chars in output that
-# triggers the guard.  0.70 -- normal Swedish text has ~10-20% uppercase
-# (sentence starts, proper nouns); 70% means pathological ALL CAPS output.
-# INVARIANT — not scaled by freedom level.
-_GUARD_CAPS_FRACTION = 0.70
-
-# Input caps ceiling: skip ALL CAPS guard if the input itself is mostly caps
-# (e.g. abbreviation-heavy phrase) to avoid false positives.
-_GUARD_CAPS_INPUT_CEILING = 0.50
-
-# Length explosion guard base: output may not exceed this multiple of input.
-# Freedom 0-1 uses this strict value; higher freedom levels loosen it
-# (high freedom + structure dial can produce lists/paragraphs that grow text).
-_GUARD_LENGTH_RATIO_BASE = 2.5
-
-# Length guard floor for a translation (issues #319, #339): a translation's
-# allowance is never less than ``floor x`` :data:`_GUARD_LENGTH_RATIO_BASE`
-# (15 characters), and that minimum does not grow with the freedom dial.  English
-# is often longer than Swedish, so ``tja`` -> ``Hi there.`` (3.0x) and
-# ``sjukt`` -> ``That is crazy.`` (2.8x) would be refused by the 2.5x ratio and
-# the translate key would hand back the Swedish.  6 gives a short phrase 15
-# characters at every freedom: both of those pass, and a model that *answered*
-# ("Hello! How can I help?", 22) is refused.  Longer input still follows the
-# freedom's ratio.  Same-language cleanup has no floor.
-_TRANSLATION_LENGTH_FLOOR_CHARS = 6
-
-# Token overlap guard base: minimum fraction of input tokens found in output.
-# Freedom 0-1 uses this strict value; higher freedom legitimately loses tokens
-# when rephrasing, so the requirement is relaxed at freedom 2-3.
-_GUARD_TOKEN_OVERLAP_BASE = 0.40
-
-# Guard scaling per freedom level:
-#   freedom 0-1 → base values (strict: max 2.5× length, min 40% overlap)
-#   freedom 2   → looser: max 4.0× length, min 25% overlap
-#   freedom 3   → very loose: max 6.0× length, min 15% overlap
-#
-# Rationale: freedom=3 explicitly permits "free rewrite — keep meaning".
-# A rephrased sentence may share few surface tokens and may be structured
-# into bullets/paragraphs (longer).  Pathological output (answered instead of
-# cleaned, total non-sequitur) is still caught by the ALL CAPS guard and by
-# the remaining threshold headroom.
-_GUARD_SCALING: dict[int, tuple[float, float]] = {
-    0: (_GUARD_LENGTH_RATIO_BASE, _GUARD_TOKEN_OVERLAP_BASE),  # 2.5 / 0.40
-    1: (_GUARD_LENGTH_RATIO_BASE, _GUARD_TOKEN_OVERLAP_BASE),  # 2.5 / 0.40
-    2: (4.0, 0.25),  # moderate rewriting allowed
-    3: (6.0, 0.15),  # free rewrite — keep broad content overlap only
-}
 
 # ---------------------------------------------------------------------------
 # The two languages that have a prompt
@@ -1497,10 +1525,6 @@ def build_user_prompt(
     )
 
 
-class CleanerError(Exception):
-    """Raised when :meth:`Cleaner.clean` cannot complete the request."""
-
-
 class Cleaner:
     """Sends transcribed text to the configured cleanup provider.
 
@@ -1714,25 +1738,110 @@ class Cleaner:
             guard_freedom,
         )
 
-        if self._provider == PROVIDER_ANTHROPIC:
-            result_text = self._call_anthropic(system_prompt, user_prompt)
-        elif self._provider == PROVIDER_OPENROUTER:
-            result_text = self._call_openrouter(system_prompt, user_prompt)
-        elif self._provider == PROVIDER_OWN_SERVER:
-            result_text = self._call_own_server(system_prompt, user_prompt)
-        else:
-            # Refused here rather than at construction: a typo in
-            # cleanup_provider costs the user cleaned mode, not the app.
-            raise CleanerError(
-                f"Unknown cleanup_provider {self._provider!r} -- "
-                f"expected '{PROVIDER_ANTHROPIC}', '{PROVIDER_OPENROUTER}' "
-                f"or '{PROVIDER_OWN_SERVER}'"
-            )
+        result_text = self._send(system_prompt, user_prompt)
 
         logger.debug("clean(): %d -> %d chars", len(text), len(result_text))
 
         _check_output_guards(text, result_text, guard_freedom, translating=translating)
         return result_text
+
+    def revise(self, text: str, instruction: str) -> RevisionReply:
+        """Revise *text* as *instruction* asks, and say what kind of answer came.
+
+        The revision's call beside the cleanup's (spec #624 § The engine and
+        the prompt, ticket #627).  It sends :data:`REVISION_PROMPT`, chosen by
+        nothing (no language, no profile), and the user message
+        :func:`build_revision_user_prompt` frames: the picked-up text as
+        material, then the instruction.  It goes over the same road as a cleanup,
+        with the revision's own wait, :func:`revision_timeout`, and its own
+        reply ceiling, :data:`REVISION_MAX_TOKENS`.
+
+        **Neither of cleanup's output checks runs**: not the guards, and not
+        the number-and-time mark, which the dictation pipeline applies.  A
+        revision may legitimately share no word with its text, or change a
+        number it was asked to change.
+
+        Returns the reply as :func:`read_revision_reply` places it.  An engine
+        that answered with nothing usable was reached, so it returns
+        :class:`~tersio.revision_reply.Broken` rather than raising: a reply
+        cut at the ceiling as ``cut``, any other unusable answer (no text, a
+        body that cannot be read, a provider's safety stop) as ``unusable``.
+        Both are logged, without the reply's words.
+
+        Raises
+        ------
+        CleanerError
+            When the engine could not be reached or answered with an error:
+            unknown provider, no credential, network, timeout, HTTP error.
+        """
+        logger.debug(
+            "revise(): sending %d chars and a %d-char instruction to %s model '%s'",
+            len(text),
+            len(instruction),
+            self._provider,
+            self._model,
+        )
+        try:
+            reply = self._send(
+                REVISION_PROMPT,
+                build_revision_user_prompt(text, instruction),
+                max_tokens=REVISION_MAX_TOKENS,
+                timeout=revision_timeout(self._timeout),
+                # Both are the user's words; neither may reach the log
+                # through a server's error message that repeats the request.
+                material=f"{instruction}\n{text}",
+            )
+        except ReplyCut:
+            logger.warning(
+                "revise(): the reply stopped at the %d-token ceiling and cannot be used",
+                REVISION_MAX_TOKENS,
+            )
+            return Broken(BROKEN_CUT)
+        except UnusableReply as exc:
+            logger.warning(
+                "revise(): the engine's answer could not be used: %s", exception_text(exc)
+            )
+            return Broken(BROKEN_UNUSABLE)
+        return read_revision_reply(reply, instruction=instruction)
+
+    def _send(
+        self,
+        system_prompt: str,
+        user_prompt: str,
+        *,
+        max_tokens: int | None = None,
+        material: str | None = None,
+        timeout: float | None = None,
+    ) -> str:
+        """Send the two prompts over the configured road; return the reply's text.
+
+        *max_tokens* is the reply ceiling, *material* the user's words in
+        the request, which an error message repeating them is kept out of the
+        log for, and *timeout* the wait in seconds.  Left out, all three are
+        cleanup's (:meth:`_call_anthropic`), and a cleanup's provider call is
+        then made exactly as it was before the revision existed: the two
+        prompts and nothing else.
+        """
+        extra: dict[str, Any] = {}
+        if max_tokens is not None:
+            extra["max_tokens"] = max_tokens
+        if material is not None:
+            extra["material"] = material
+        if timeout is not None:
+            extra["timeout"] = timeout
+        if self._provider == PROVIDER_ANTHROPIC:
+            return self._call_anthropic(system_prompt, user_prompt, **extra)
+        if self._provider == PROVIDER_OPENROUTER:
+            return self._call_openrouter(system_prompt, user_prompt, **extra)
+        if self._provider == PROVIDER_OWN_SERVER:
+            return self._call_own_server(system_prompt, user_prompt, **extra)
+        # Refused here rather than at construction: a typo in
+        # cleanup_provider costs the user cleaned mode, not the app.
+        raise CleanerError(
+            f"Unknown cleanup_provider {self._provider!r} -- "
+            f"expected '{PROVIDER_ANTHROPIC}', '{PROVIDER_OPENROUTER}' "
+            f"or '{PROVIDER_OWN_SERVER}'"
+        )
 
     # ------------------------------------------------------------------
     # Provider calls -- text in, text out.  Everything either side of these
@@ -1740,8 +1849,24 @@ class Cleaner:
     # differ only in transport, never in what is asked or what is accepted.
     # ------------------------------------------------------------------
 
-    def _call_anthropic(self, system_prompt: str, user_prompt: str) -> str:
-        """Send the prompts to Anthropic's Messages API, return the text."""
+    def _call_anthropic(
+        self,
+        system_prompt: str,
+        user_prompt: str,
+        *,
+        max_tokens: int | None = None,
+        material: str | None = None,
+        timeout: float | None = None,
+    ) -> str:
+        """Send the prompts to Anthropic's Messages API, return the text.
+
+        *max_tokens*, *material* and *timeout* default to cleanup's: the
+        cleaner's own ceiling, the dictation between the delimiters, and
+        ``cleanup_timeout`` (:meth:`_send`).
+        """
+        max_tokens = self._max_tokens if max_tokens is None else max_tokens
+        timeout = self._timeout if timeout is None else timeout
+        material = _dictation_in(user_prompt) if material is None else material
         try:
             anthropic = _import_anthropic()
         except ImportError as exc:
@@ -1755,7 +1880,7 @@ class Cleaner:
         try:
             client = anthropic.Anthropic(
                 api_key=self._credential if self._credential else None,
-                timeout=self._timeout,
+                timeout=timeout,
                 max_retries=0,
             )
         except anthropic.AuthenticationError as exc:
@@ -1767,13 +1892,13 @@ class Cleaner:
         try:
             response = client.messages.create(
                 model=self._model,
-                max_tokens=self._max_tokens,
+                max_tokens=max_tokens,
                 system=system_prompt,
                 messages=[{"role": "user", "content": user_prompt}],
             )
         except anthropic.APITimeoutError as exc:
             raise CleanerError(
-                f"Claude API request timed out after {self._timeout}s"
+                f"Claude API request timed out after {timeout}s"
             ) from exc
         except anthropic.APIConnectionError as exc:
             raise CleanerError(
@@ -1790,20 +1915,20 @@ class Cleaner:
             # Not ``str(exc)``: the SDK builds that from the whole reply body,
             # which may repeat the request, and this message is logged.
             raise CleanerError(
-                f"Claude API error: {_sdk_error_detail(exc, _dictation_in(user_prompt))}"
+                f"Claude API error: {_sdk_error_detail(exc, material)}"
             ) from exc
 
         # "refusal" stop_reason means Claude declined to process the text.
         if response.stop_reason == "refusal":
-            raise CleanerError(
+            raise UnusableReply(
                 "Claude refused to process the text (stop_reason='refusal')"
             )
 
         # A reply cut off at max_tokens is not a cleanup, it is the front of
         # one -- see the module-level note on truncated replies.
         if response.stop_reason == "max_tokens":
-            raise CleanerError(
-                f"Claude stopped at the {self._max_tokens}-token output cap "
+            raise ReplyCut(
+                f"Claude stopped at the {max_tokens}-token output cap "
                 f"(stop_reason='max_tokens') -- the cleaned text would have "
                 f"been cut off, so the raw transcription is used instead"
             )
@@ -1816,13 +1941,21 @@ class Cleaner:
                 break
 
         if not result_text:
-            raise CleanerError(
+            raise UnusableReply(
                 "Claude returned no text content (empty or non-text blocks only)"
             )
 
         return result_text
 
-    def _call_openrouter(self, system_prompt: str, user_prompt: str) -> str:
+    def _call_openrouter(
+        self,
+        system_prompt: str,
+        user_prompt: str,
+        *,
+        max_tokens: int | None = None,
+        material: str | None = None,
+        timeout: float | None = None,
+    ) -> str:
         """POST the prompts to OpenRouter's chat-completions API.
 
         The body is the OpenAI chat shape, which carries the system prompt as
@@ -1854,9 +1987,20 @@ class Cleaner:
             user_prompt,
             who="OpenRouter",
             unreachable="Cannot connect to OpenRouter (network unreachable?)",
+            max_tokens=max_tokens,
+            material=material,
+            timeout=timeout,
         )
 
-    def _call_own_server(self, system_prompt: str, user_prompt: str) -> str:
+    def _call_own_server(
+        self,
+        system_prompt: str,
+        user_prompt: str,
+        *,
+        max_tokens: int | None = None,
+        material: str | None = None,
+        timeout: float | None = None,
+    ) -> str:
         """POST the same request to the user's own server.
 
         The call is :meth:`_call_openrouter`'s with the user's address as the
@@ -1877,6 +2021,9 @@ class Cleaner:
             user_prompt,
             who="Own server",
             unreachable=f"Cannot reach your own server at {self._address}",
+            max_tokens=max_tokens,
+            material=material,
+            timeout=timeout,
         )
 
     def _post_chat(
@@ -1888,8 +2035,18 @@ class Cleaner:
         *,
         who: str,
         unreachable: str,
+        max_tokens: int | None = None,
+        material: str | None = None,
+        timeout: float | None = None,
     ) -> str:
-        """The OpenAI-shaped chat request, shared by OpenRouter and own server."""
+        """The OpenAI-shaped chat request, shared by OpenRouter and own server.
+
+        *max_tokens*, *material* and *timeout* default as
+        :meth:`_call_anthropic`'s do.
+        """
+        max_tokens = self._max_tokens if max_tokens is None else max_tokens
+        timeout = self._timeout if timeout is None else timeout
+        material = _dictation_in(user_prompt) if material is None else material
         try:
             httpx = _import_httpx()
         except ImportError as exc:
@@ -1899,7 +2056,7 @@ class Cleaner:
 
         payload = {
             "model": self._model,
-            "max_tokens": self._max_tokens,
+            "max_tokens": max_tokens,
             "messages": [
                 {"role": "system", "content": system_prompt},
                 {"role": "user", "content": user_prompt},
@@ -1911,227 +2068,22 @@ class Cleaner:
                 endpoint,
                 headers={**auth_headers, "Content-Type": "application/json"},
                 json=payload,
-                timeout=self._timeout,
+                timeout=timeout,
             )
         except httpx.TimeoutException as exc:
             raise CleanerError(
-                f"{who} request timed out after {self._timeout}s"
+                f"{who} request timed out after {timeout}s"
             ) from exc
         except httpx.RequestError as exc:
             raise CleanerError(f"{unreachable}: {exc}") from exc
 
-        return _parse_openrouter_response(response, who, _dictation_in(user_prompt))
-
-
-def _parse_openrouter_response(
-    response: Any, who: str = "OpenRouter", dictation: str = ""
-) -> str:
-    """Pull the cleaned text out of an OpenAI-shaped HTTP response.
-
-    *who* names the far end in every message: ``"OpenRouter"``, or
-    ``"Own server"`` on that road.
-
-    Split out of :meth:`Cleaner._call_openrouter` because it is the half with
-    all the failure modes and none of the network: an OpenAI-compatible
-    endpoint can fail by status code, by an ``error`` object inside a 200, by
-    a body that is not JSON at all (a proxy's HTML error page), by a
-    ``finish_reason`` of ``content_filter`` or ``length``, by returning text
-    in a shape this parser does not read, and by simply returning nothing.
-    Each is turned into a :class:`CleanerError` naming which one it was, so
-    the log says what happened rather than "cleanup failed".
-
-    These messages are logged, so none of them carries the reply's own text:
-    a server may repeat the request, which holds the dictation.  What is kept
-    is the HTTP status and the server's structured error message, and that is
-    left out too when it repeats *dictation*.
-    """
-    status = getattr(response, "status_code", 0)
-    if status in (401, 403):
-        raise CleanerError(
-            f"{who} authentication failed -- check the stored "
-            f"{'password' if who == 'Own server' else 'key'} "
-            f"(HTTP {status})"
-        )
-    if status == 429:
-        raise CleanerError(f"{who} rate limit exceeded (HTTP 429)")
-    if not 200 <= status < 300:
-        raise CleanerError(
-            f"{who} API error: HTTP {status}{_error_in_reply(response, dictation)}"
-        )
-
-    try:
-        data = response.json()
-    except Exception as exc:  # noqa: BLE001 -- httpx/json raise several types
-        raise CleanerError(
-            f"{who} returned a body that is not JSON (HTTP {status})"
-        ) from exc
-
-    if not isinstance(data, dict):
-        raise CleanerError(
-            f"{who} returned {type(data).__name__}, expected a JSON object"
-        )
-
-    # A 200 carrying an error object: OpenRouter reports some upstream
-    # failures this way, so a status check alone would read it as success.
-    #
-    # Membership, not truthiness: `{"error": {}}` and `{"error": ""}` are both
-    # falsy and both mean the request failed, and taking the success path on
-    # them is the trap of a truthiness check on a field where an empty value is
-    # meaningful.
-    if "error" in data and data["error"] is not None:
-        raise CleanerError(
-            f"{who} API error: {_error_message(data['error'], dictation)}"
-        )
-
-    choices = data.get("choices")
-    if not isinstance(choices, list) or not choices:
-        raise CleanerError(f"{who} returned no choices")
-
-    first = choices[0] if isinstance(choices[0], dict) else {}
-    finish_reason = first.get("finish_reason")
-
-    if finish_reason == "content_filter":
-        raise CleanerError(
-            f"{who} refused to process the text "
-            "(finish_reason='content_filter')"
-        )
-
-    # The OpenAI-compatible spelling of "I hit the max_tokens ceiling".  Same
-    # decision as the Anthropic path -- see the module-level note on truncated
-    # replies for why this is a failure rather than a short result.
-    if finish_reason == "length":
-        raise CleanerError(
-            f"{who} stopped at the output-token cap "
-            "(finish_reason='length') -- the cleaned text would have been cut "
-            "off, so the raw transcription is used instead"
-        )
-
-    message = first.get("message")
-    content = message.get("content") if isinstance(message, dict) else None
-    result_text = _content_text(content)
-
-    if not result_text:
-        # Two different failures, told apart, because the log is the only
-        # evidence the user has (CLAUDE.md § Judging a change).  "Nothing came
-        # back" sends them to their key or their model; "text in a shape this
-        # parser does not read" sends them here, which is where the fix is.
-        if content is None or (isinstance(content, str) and not content.strip()):
-            raise CleanerError(f"{who} returned no text content")
-        raise CleanerError(
-            f"{who} returned message.content as {type(content).__name__}, "
-            f"and no text could be read out of it -- Tersio understands a "
-            f"string or a list of content parts"
-        )
-
-    return result_text
-
-
-def _content_text(content: Any) -> str:
-    """Return the text of an OpenAI-compatible ``message.content``.
-
-    Two shapes are in the wild on OpenRouter and both are well-formed:
-    ``content`` is a plain string, or it is a **list of content parts**
-    (``[{"type": "text", "text": "..."}, ...]``) — which is what several
-    reasoning models return, with the reasoning in its own part.  Reading only
-    the first shape turned every dictation on such a model into "returned no
-    text content", a message that is not merely unhelpful but wrong.
-
-    Parts that are not text are skipped rather than refused: a model that
-    prefixes its answer with a reasoning part has still answered.
-    """
-    if isinstance(content, str):
-        return content.strip()
-    if isinstance(content, list):
-        pieces = [
-            part["text"]
-            for part in content
-            if isinstance(part, dict)
-            and part.get("type") == "text"
-            and isinstance(part.get("text"), str)
-        ]
-        return "".join(pieces).strip()
-    return ""
-
-
-def _error_message(error: Any, dictation: str = "") -> str:
-    """Describe an OpenRouter ``error`` field without ever answering ``None``.
-
-    A gateway reporting insufficient credit as ``{"error": {"code": 402}}``
-    used to produce ``OpenRouter API error: None`` — the "cleanup failed with
-    no reason" outcome this module exists to prevent.  A dict without a usable
-    ``message`` is therefore reported as that, with its numeric ``code`` if it
-    has one.  The object itself is never printed: any other field of it may
-    repeat the request, and this message is logged.
-    """
-    if isinstance(error, dict):
-        message = error.get("message")
-        if isinstance(message, str) and message.strip():
-            return _without_echo(message.strip(), dictation)
-        code = error.get("code")
-        numbered = f" (code {code})" if type(code) is int else ""
-        return f"no message in the error object{numbered}"
-    if isinstance(error, str) and error.strip():
-        return _without_echo(error.strip(), dictation)
-    return f"unreadable error field of type {type(error).__name__}"
-
-
-#: A run of this many characters shared between a server's error message and
-#: the dictation counts as the message repeating it.  A shorter dictation has
-#: to appear whole.  An echo cut shorter than this is not caught.
-_ECHO_RUN_CHARS = 12
-
-#: The most of a server's error message that is kept.
-_ERROR_MESSAGE_LIMIT = 300
-
-
-def _comparable(text: str) -> str:
-    """*text* for the echo check: JSON ``\\uXXXX`` read, case and spacing gone."""
-    text = re.sub(
-        r"\\u([0-9a-fA-F]{4})", lambda m: chr(int(m.group(1), 16)), text
-    )
-    text = re.sub(r"\\[nrt]", " ", text)
-    return " ".join(text.casefold().split())
-
-
-def _without_echo(message: str, dictation: str) -> str:
-    """The server's *message*, unless it repeats part of *dictation*."""
-    said = _comparable(dictation)
-    if said:
-        answered = _comparable(message)
-        run = min(_ECHO_RUN_CHARS, len(said))
-        if any(said[i : i + run] in answered for i in range(len(said) - run + 1)):
-            return "the server's error message repeats the dictation, so it is left out"
-    return message[:_ERROR_MESSAGE_LIMIT]
+        return _parse_openrouter_response(response, who, material)
 
 
 def _dictation_in(user_prompt: str) -> str:
     """The text between the delimiters :func:`build_user_prompt` puts round it."""
     _, _, rest = user_prompt.partition(_DELIMITER_START)
     return rest.rpartition(_DELIMITER_END)[0]
-
-
-def _error_in_reply(response: Any, dictation: str) -> str:
-    """``": <message>"`` for a failed reply's structured error, else why there is none.
-
-    The reply's free text is never quoted: it may repeat the request.
-    """
-    try:
-        data = response.json()
-    except Exception:  # noqa: BLE001 -- the status is reported either way
-        data = None
-    if isinstance(data, dict) and data.get("error") is not None:
-        return f": {_error_message(data['error'], dictation)}"
-    return " (no structured error message in the reply)"
-
-
-def _sdk_error_detail(exc: Exception, dictation: str) -> str:
-    """The status and structured message of an Anthropic SDK error, never its text."""
-    status = getattr(exc, "status_code", None)
-    said = f"HTTP {status}" if status is not None else type(exc).__name__
-    body = getattr(exc, "body", None)
-    if isinstance(body, dict) and body.get("error") is not None:
-        return f"{said}: {_error_message(body['error'], dictation)}"
-    return f"{said} (no structured error message in the reply)"
 
 
 # ---------------------------------------------------------------------------
@@ -2539,6 +2491,16 @@ KIND_NO_KEY = "no_cleanup_key"
 KIND_SERVER_UNREACHABLE = "cleanup_server_unreachable"
 
 
+def off_keys_words(revision_key: bool) -> str:
+    """Which keys a missing cleanup key turns off besides cleaned dictation, as
+    every place that says cleaned dictation is off words it (GitHub issues #322
+    and #639).  The revision key is named only while it is switched on: a
+    Tersio without it does not talk about it."""
+    if revision_key:
+        return "and so are the translate key and the revision key"
+    return "and so is the translate key"
+
+
 class CleanupUnavailable:
     """Stands where the Cleaner would be, for a Tersio that has no usable key.
 
@@ -2577,6 +2539,9 @@ class CleanupUnavailable:
         self.reason = reason
         self.remedy = remedy
         self.kind = kind
+        #: Whether the revision key is switched on, so that
+        #: :attr:`startup_notice` names it; :meth:`CleanupSource.current` sets it.
+        self.revision_key = False
 
     @classmethod
     def from_error(cls, exc: CredentialError) -> "CleanupUnavailable":
@@ -2594,7 +2559,8 @@ class CleanupUnavailable:
         still works, and what to do.
         """
         return (
-            f"Cleaned dictation is off, and so is the translate key. {self.reason} {self.remedy}. "
+            f"Cleaned dictation is off, {off_keys_words(self.revision_key)}. "
+            f"{self.reason} {self.remedy}. "
             f"Raw dictation needs no key and works as usual."
         )
 
@@ -2649,165 +2615,23 @@ class CleanupSource:
         try:
             cleaner = build_cleaner(self._cfg)
         except CredentialError as exc:
-            return CleanupUnavailable.from_error(exc)
+            return self._naming_the_keys(CleanupUnavailable.from_error(exc))
         # One question per road: a look in the keyring on the two key roads, one
         # bounded request to the address on the own-server road.  An address
         # that does not answer is *cleanup off*, never a fall to another engine.
         if cleaner._provider == PROVIDER_OWN_SERVER:
             unavailable = check_own_server(cleaner)
             if unavailable is not None:
-                return unavailable
+                return self._naming_the_keys(unavailable)
         return cleaner
+
+    def _naming_the_keys(self, unavailable: CleanupUnavailable) -> CleanupUnavailable:
+        unavailable.revision_key = self._cfg.revision_key
+        return unavailable
 
     def __repr__(self) -> str:  # pragma: no cover - debugging aid
         return f"CleanupSource(provider={self._cfg.cleanup_provider!r})"
 
-
-# ---------------------------------------------------------------------------
-# Output guard implementation (module-level for readability and testability)
-# ---------------------------------------------------------------------------
-
-
-def _check_output_guards(
-    raw: str, cleaned: str, freedom_level: int = 0, *, translating: bool = False
-) -> None:
-    """Check *cleaned* against quality guards, scaled by *freedom_level*.
-
-    Guard thresholds are tuned to the profile's freedom dial:
-      - freedom 0-1: strict (base values — suitable for light cleanup).
-      - freedom 2-3: relaxed (higher length-ratio, lower overlap requirement)
-        because a legitimate high-freedom rewrite may diverge significantly
-        from the surface form of the raw transcription.
-
-    The ALL CAPS guard is invariant regardless of freedom level — pathological
-    ALL CAPS output is never acceptable.
-
-    **A translation skips the token-overlap guard, and its length allowance is
-    the larger of the freedom's ratio times the input length and**
-    :data:`_TRANSLATION_LENGTH_FLOOR_CHARS` **times the base ratio 2.5 (15
-    characters), whatever the freedom** (GitHub issues #298, #319 and #339): the output is in another
-    language, so it shares almost no tokens with the input and the overlap guard
-    would refuse every one; and English is often longer than Swedish, so the
-    plain ratio would refuse a correct rendering of a one- or two-word
-    utterance.  The empty and ALL CAPS guards run on it unchanged.  A model
-    that answered a short utterance with more than that allowance (``hej`` ->
-    ``Hello! How can I help?``, 22 characters) is refused; an answer within
-    the allowance is not told from a translation by length alone.
-
-    Raises :class:`CleanerError` if any guard fires.  All logging uses the
-    module logger (headless-safe under pythonw).
-
-    Parameters
-    ----------
-    raw:
-        The original transcription sent to the model.
-    cleaned:
-        The model output, already stripped of leading/trailing whitespace.
-    freedom_level:
-        The ``freedom`` dial value from the active profile (0–3).  Used to
-        look up scaled thresholds from :data:`_GUARD_SCALING`.
-
-    Raises
-    ------
-    CleanerError
-        If any guard condition is met.
-    """
-    if not cleaned:
-        logger.warning("output_guard: model returned empty string -- falling back")
-        raise CleanerError("output_guard:empty -- model returned empty output")
-
-    # Resolve scaled thresholds for this freedom level.
-    clamped_freedom = max(0, min(3, freedom_level))
-    length_ratio_threshold, token_overlap_threshold = _GUARD_SCALING[clamped_freedom]
-
-    # ------------------------------------------------------------------
-    # Guard 1: ALL CAPS detection (invariant — not scaled by freedom)
-    # ------------------------------------------------------------------
-    non_ws_raw = [c for c in raw if not c.isspace()]
-    non_ws_out = [c for c in cleaned if not c.isspace()]
-
-    if non_ws_raw and non_ws_out:
-        input_caps_frac = sum(1 for c in non_ws_raw if c.isupper()) / len(non_ws_raw)
-        output_caps_frac = sum(1 for c in non_ws_out if c.isupper()) / len(non_ws_out)
-
-        if (
-            input_caps_frac < _GUARD_CAPS_INPUT_CEILING
-            and output_caps_frac >= _GUARD_CAPS_FRACTION
-        ):
-            logger.warning(
-                "output_guard:all_caps -- output caps fraction %.2f >= %.2f "
-                "(input caps fraction %.2f, input %d chars, output %d chars)",
-                output_caps_frac,
-                _GUARD_CAPS_FRACTION,
-                input_caps_frac,
-                len(raw),
-                len(cleaned),
-            )
-            raise CleanerError(
-                f"output_guard:all_caps -- model produced ALL CAPS output "
-                f"(output {output_caps_frac:.0%} uppercase, threshold {_GUARD_CAPS_FRACTION:.0%})"
-            )
-
-    # ------------------------------------------------------------------
-    # Guard 2: Length explosion (model answered instead of cleaned)
-    # Threshold scales up with freedom to allow high-freedom rewrites and
-    # structured output (bullet lists, paragraphs) that expand text length.
-    # ------------------------------------------------------------------
-    raw_len = len(raw.strip())
-    cleaned_len = len(cleaned)
-    # A translation's allowance is the freedom's ratio times the input, but never
-    # less than the floor times the *base* ratio, so a short phrase has the same
-    # room at every freedom.  The message still reports the real input length.
-    allowance = raw_len * length_ratio_threshold
-    if translating:
-        allowance = max(
-            allowance, _TRANSLATION_LENGTH_FLOOR_CHARS * _GUARD_LENGTH_RATIO_BASE
-        )
-
-    if raw_len > 0 and cleaned_len > allowance:
-        if translating:
-            limit = (
-                f"allowance {allowance:.0f} chars for a translation, "
-                f"ratio {length_ratio_threshold:.1f}x, "
-                f"floor {_TRANSLATION_LENGTH_FLOOR_CHARS} input chars, "
-                f"freedom={clamped_freedom}"
-            )
-        else:
-            limit = f"threshold {length_ratio_threshold:.1f}x, freedom={clamped_freedom}"
-        logger.warning(
-            "output_guard:length_explosion -- output %d chars is %.1fx input %d chars "
-            "(%s)",
-            cleaned_len,
-            cleaned_len / raw_len,
-            raw_len,
-            limit,
-        )
-        raise CleanerError(
-            f"output_guard:length_explosion -- output {cleaned_len} chars is "
-            f"{cleaned_len / raw_len:.1f}x input {raw_len} chars ({limit})"
-        )
-
-    # ------------------------------------------------------------------
-    input_tokens = set(raw.lower().split())
-    output_tokens = set(cleaned.lower().split())
-
-    if len(input_tokens) >= 4 and not translating:
-        overlap = len(input_tokens & output_tokens) / len(input_tokens)
-        if overlap < token_overlap_threshold:
-            logger.warning(
-                "output_guard:token_divergence -- token overlap %.2f < %.2f "
-                "(freedom=%d, input %d chars, output %d chars)",
-                overlap,
-                token_overlap_threshold,
-                clamped_freedom,
-                len(raw),
-                len(cleaned),
-            )
-            raise CleanerError(
-                f"output_guard:token_divergence -- only {overlap:.0%} of input tokens "
-                f"found in output (threshold {token_overlap_threshold:.0%}, "
-                f"freedom={clamped_freedom})"
-            )
 
 __all__ = [
     "ENGLISH",
@@ -2831,6 +2655,7 @@ __all__ = [
     "check_credential_shape",
     "env_var_for",
     "normalise_provider",
+    "off_keys_words",
     "resolve_credential",
     "translation_target",
 ]

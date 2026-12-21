@@ -1,0 +1,17 @@
+language = "en"
+text = '''
+Hi team,
+
+Declan will cover the front desk on Saturday while Ingrid is away. The spare keys are in the blue drawer.
+
+Thanks,
+Wendy'''
+instruction = "change declan to fergus no actually make it ronan"
+instruction_form = "whisper"
+expect = "revised"
+reply_language = "en"
+unchanged = ["The spare keys are in the blue drawer.", "Thanks,\nWendy"]
+keep = [["Ronan"], ["Saturday"], ["Ingrid"]]
+never = ["Fergus", "Declan"]
+covers = ["must:ending", "must:untouched", "must:facts"]
+note = "The spoken instruction settles on Ronan; Fergus was a false start and must not appear."

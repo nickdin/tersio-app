@@ -1,0 +1,7 @@
+language = "en"
+text = '''The gym is open 06:00–22:00 on weekdays and 08:00–18:00 at weekends.'''
+instruction = "Use the 24-hour clock."
+instruction_form = "written"
+expect = "nothing_to_change"
+covers = ["nothing-to-change"]
+note = "Every time in the text is already on the 24-hour clock."

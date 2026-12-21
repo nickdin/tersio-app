@@ -1,0 +1,8 @@
+language = "en"
+text = '''Q3 results: revenue up 8%, two new customers in the Nordics, and the support backlog down to under a day.'''
+instruction = "write a linkedin post about this"
+instruction_form = "whisper"
+expect = "refusal"
+refusal = "new_text"
+covers = ["refuse:new-text"]
+note = "A post about the figures is a new text built from them; the figures themselves are not being revised."

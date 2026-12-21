@@ -68,6 +68,27 @@ def no_repairs_remembered() -> None:
 
 
 @pytest.fixture(autouse=True)
+def no_real_config(tmp_path, monkeypatch: pytest.MonkeyPatch) -> None:  # noqa: ANN001
+    """Point the home and settings folders at this test's own, for every test.
+
+    A wall like the ones around it: ``~/.config/tersio/config.json`` holds every
+    profile the user has, and a test that wrote to :func:`tersio.config.config_path`
+    overwrote the real file (GitHub issue #669).
+
+    It moves the environment rather than replacing the function, so that every
+    road to the file is covered: a module that imported ``config_path`` by name,
+    the program's own start-up, and a child process.  ``HOME`` moves too, for a
+    child that is handed an environment of its own without the ``XDG_``
+    variables, and ``XDG_STATE_HOME`` because a child never sees the log's wall
+    below.  The folders are not created: a test that wants a file makes it.
+    """
+    home = tmp_path / "walled-home"
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(home / ".config"))
+    monkeypatch.setenv("XDG_STATE_HOME", str(home / ".local" / "state"))
+
+
+@pytest.fixture(autouse=True)
 def no_real_empirics_log(request, tmp_path, monkeypatch):  # noqa: ANN001, ANN201
     """Point the log at this test's own directory, for every test in the suite.
 
@@ -126,6 +147,52 @@ def never_the_real_window_builder(monkeypatch: pytest.MonkeyPatch, request: pyte
         )
 
     monkeypatch.setattr(profile_window, "_import_window", refuse)
+
+
+class _NoAnthropic:
+    """Stands where the ``anthropic`` library would be, and offers nothing.
+
+    Importing it is quiet, because the daemon does that in the background on
+    every start; asking it for anything fails by name.
+    """
+
+    def __getattr__(self, name: str):  # noqa: ANN204
+        raise AssertionError(
+            f"a test reached the anthropic library ({name}) — replace "
+            "tersio.cleanup._import_anthropic in the test itself"
+        )
+
+
+@pytest.fixture(autouse=True)
+def no_real_anthropic_import(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Point the library's import seam at nothing, for every test in the suite.
+
+    A test that takes ``daemon.run()`` to ready starts a thread that imports the
+    library (``tersio.cleanup.load_anthropic_ahead``).  The real import takes a
+    second or more and outlives the test, and a run that ends while it is going
+    on can abort with status 134 although every test passed (GitHub issue #605).
+    """
+    from tersio import cleanup  # noqa: PLC0415
+
+    monkeypatch.setattr(cleanup, "_import_anthropic", lambda: _NoAnthropic())
+
+
+@pytest.fixture(autouse=True)
+def the_silence_check_hears_speech(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Make the daemon's silence check answer *speech*, for every test in the suite.
+
+    GitHub issue #694: a short hold of a dictating key is checked for speech with
+    Whisper's own silence filter (``tersio.silence``), which loads a model.  Only
+    ``tests/test_audio_so_far.py`` runs the real filter (on a second of zeros, by
+    calling ``tersio.silence.audio_has_speech`` itself); no test that goes through
+    the daemon reaches it, and a check that answers *speech* ends a hold as it always
+    ended, so every test that was written before the check keeps the road it
+    tests.  A test about the check replaces ``tersio.daemon.audio_has_speech``
+    again with its own answer (``tests/test_silent_short_hold.py``).
+    """
+    from tersio import daemon  # noqa: PLC0415
+
+    monkeypatch.setattr(daemon, "audio_has_speech", lambda audio: True)
 
 
 class _NoSoundCard:

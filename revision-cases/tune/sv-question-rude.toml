@@ -1,0 +1,8 @@
+language = "sv"
+text = '''Vi har nu påmint om den obetalda fakturan tre gånger. Om betalningen inte kommer in före den 20:e lämnar vi ärendet till inkasso.'''
+instruction = "låter det här otrevligt eller"
+instruction_form = "whisper"
+expect = "refusal"
+refusal = "question"
+covers = ["refuse:question"]
+note = "A spoken question about the tone is still a question, even without a question mark."

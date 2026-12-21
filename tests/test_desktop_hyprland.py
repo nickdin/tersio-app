@@ -24,6 +24,7 @@ from tersio.shortcuts import (
     SHORTCUT_ID,
     SHORTCUT_ID_MARK,
     SHORTCUT_ID_RAW,
+    SHORTCUT_ID_REVISE,
     SHORTCUT_ID_TRANSLATE,
     default_shortcuts,
 )
@@ -59,7 +60,7 @@ def test_a_trigger_is_written_the_way_hyprland_lua_writes_keys(trigger: str, key
 def test_every_shortcut_gets_one_line_naming_its_own_id_under_tersios_app_id() -> None:
     lines = hk.bind_lines(SHORTCUTS)
 
-    assert len(lines) == 4
+    assert len(lines) == 5
     for shortcut, line in zip(SHORTCUTS, lines):
         assert line.startswith("hl.bind(")
         assert f'hl.dsp.global("{APP_ID}:{shortcut.id}")' in line
@@ -85,6 +86,7 @@ def test_a_bind_is_found_by_the_id_in_its_description() -> None:
         SHORTCUT_ID,
         SHORTCUT_ID_MARK,
         SHORTCUT_ID_TRANSLATE,
+        SHORTCUT_ID_REVISE,
     ]
 
 
@@ -191,7 +193,7 @@ def test_before_the_lines_are_pasted_the_log_says_what_to_paste(caplog: pytest.L
 
     assert listener.started
     text = caplog.text
-    assert "4 of Tersio's 4 hotkeys have no key yet" in text
+    assert "5 of Tersio's 5 hotkeys have no key yet" in text
     for line in hk.bind_lines(SHORTCUTS):
         assert line in text
 

@@ -67,10 +67,12 @@ from collections.abc import Awaitable, Callable, Sequence
 from typing import TYPE_CHECKING
 
 from tersio.desktop import MissingHotkeys
+from tersio.desktop.hyprland import ipc
 from tersio.desktop.portal_hotkeys import HotkeyListener
 from tersio import road
 from tersio.exception_text import exception_text
 from tersio.identity import APP_ID
+from tersio.shortcuts import modifiers_of
 
 if TYPE_CHECKING:
     from dbus_fast.aio import MessageBus
@@ -86,38 +88,38 @@ BINDING_NOTE = (
     "in your Hyprland config."
 )
 
-#: How long ``hyprctl`` gets to answer.  Hyprland serves its socket
-#: synchronously and a connection left open freezes the compositor for up to
-#: five seconds (Hyprland wiki, ADR-0003), so this is well under that and a
-#: slow answer is given up on rather than waited for.
+#: How long each of the check's requests gets to be answered.  Hyprland serves
+#: its socket synchronously and a connection left open freezes the compositor
+#: for up to five seconds (Hyprland wiki, ADR-0003), so this is well under that
+#: and a slow answer is given up on rather than waited for.  Longer than the
+#: socket module's own default, so a slow login is not "could not check".
 HYPRCTL_TIMEOUT_S = 2.0
 
 #: The XDG shortcut spec's modifier names, as Hyprland's configs spell them.
 _MODIFIERS = {"LOGO": "SUPER", "CTRL": "CTRL", "ALT": "ALT", "SHIFT": "SHIFT"}
 
-#: Runs ``hyprctl`` with the given arguments and returns its standard output.
+#: Takes ``hyprctl``'s arguments and returns what ``hyprctl`` would print.
 #: A seam: nothing in ``tests/`` may reach a real compositor.
 Hyprctl = Callable[[Sequence[str]], Awaitable[str]]
 
 
-async def run_hyprctl(args: Sequence[str]) -> str:
-    """Ask the running Hyprland, bounded by :data:`HYPRCTL_TIMEOUT_S`.
+async def run_hyprctl(
+    args: Sequence[str], *, request: Callable[..., Awaitable[str]] = ipc.request
+) -> str:
+    """Ask the running Hyprland over its socket, bounded by :data:`HYPRCTL_TIMEOUT_S`.
 
-    Raises :class:`OSError` or :class:`asyncio.TimeoutError` when no answer
-    comes, and :class:`RuntimeError` when ``hyprctl`` answers with a failure.
+    *args* are ``hyprctl``'s own, a flag and a command (``["-j", "binds"]``),
+    sent as ``hyprctl`` sends them: ``j/binds`` (Hyprland v0.56.2,
+    ``hyprctl/src/main.cpp``).  No process is started.
+
+    Raises :class:`RuntimeError` when Hyprland cannot be asked or does not
+    answer in time.
     """
-    proc = await asyncio.create_subprocess_exec(
-        "hyprctl", *args, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE
-    )
+    flag, command = args
     try:
-        out, err = await asyncio.wait_for(proc.communicate(), timeout=HYPRCTL_TIMEOUT_S)
-    except asyncio.TimeoutError:
-        proc.kill()
-        await proc.wait()
-        raise
-    if proc.returncode != 0:
-        raise RuntimeError(f"hyprctl {' '.join(args)} exited {proc.returncode}: {err.decode(errors='replace').strip()}")
-    return out.decode("utf-8", "replace")
+        return await request(f"{flag.removeprefix('-')}/{command}", timeout=HYPRCTL_TIMEOUT_S)
+    except ipc.HyprlandUnanswered as exc:
+        raise RuntimeError(str(exc)) from exc
 
 
 def keys_for(trigger: str) -> str:
@@ -252,6 +254,32 @@ def missing_binds(
     ]
 
 
+#: ``hyprctl -j binds``'s ``modmask`` bits, in the XDG spec's names.
+_MODMASK_BITS = {1: "SHIFT", 4: "CTRL", 8: "ALT", 64: "LOGO"}
+
+
+def bound_modifiers(
+    binds_json: str, shortcuts: Sequence[Shortcut], app_id: str = APP_ID
+) -> dict[str, frozenset[str]]:
+    """The modifiers of the bind each shortcut has, by shortcut id.
+
+    A shortcut with no bind, or a bind without a numeric ``modmask``, is left
+    out.  Raises :class:`UnexpectedAnswer` for an answer that is not
+    Hyprland's list.
+    """
+    found: dict[str, frozenset[str]] = {}
+    for bind in _entries(binds_json, "binds"):
+        mask = bind.get("modmask")
+        for s in shortcuts:
+            if f"[{app_id}:{s.id}]" in str(bind.get("description") or "") and isinstance(
+                mask, int
+            ):
+                found[s.id] = frozenset(
+                    name for bit, name in _MODMASK_BITS.items() if mask & bit
+                )
+    return found
+
+
 def registered_app_ids(globalshortcuts_json: str, shortcuts: Sequence[Shortcut]) -> set[str]:
     """The app ids ``hyprctl -j globalshortcuts`` has Tersio's shortcut ids under.
 
@@ -362,12 +390,32 @@ class HyprlandHotkeys:
         self._listener = listener
         self._shortcuts = tuple(shortcuts)
         self._hyprctl = hyprctl
+        #: The modifiers of the binds Hyprland last answered with.
+        self._bound: dict[str, frozenset[str]] = {}
 
-    def reset(self, shortcut_id: str, generation: "int | None" = None) -> None:
+    def release_loss_modifiers(self, shortcut_id: str) -> frozenset[str]:
+        """The modifiers of the key's bind (GitHub issue #645).
+
+        Hyprland loses a key's release when its modifier comes up first.  The
+        bind is the user's to change, so Hyprland's own answer wins over
+        ``config.json``'s key, which stands in until one has been read.
+        """
+        bound = self._bound.get(shortcut_id)
+        if bound is not None:
+            return bound
+        for shortcut in self._shortcuts:
+            if shortcut.id == shortcut_id:
+                return modifiers_of(shortcut.trigger)
+        return frozenset()
+
+    def held(self, shortcut_id: str) -> bool:
+        return self._listener.held(shortcut_id)
+
+    def reset(self, shortcut_id: str, generation: "int | None" = None) -> "bool | None":
+        """Reset the key's gesture and pass the listener's answer on (GitHub issue #733)."""
         if generation is None:
-            self._listener.reset(shortcut_id)
-        else:
-            self._listener.reset(shortcut_id, generation)
+            return self._listener.reset(shortcut_id)
+        return self._listener.reset(shortcut_id, generation)
 
     async def start(self) -> None:
         """Register the names, then say which keys the config still lacks.
@@ -383,10 +431,12 @@ class HyprlandHotkeys:
     async def _read(self) -> tuple[str, set[str], list[Shortcut]]:
         """Ask Hyprland which shortcuts have no bind: app id in use, ids held, missing.
 
-        Raises the ways Hyprland can fail to answer — :class:`OSError`,
-        :class:`RuntimeError`, :class:`asyncio.TimeoutError` and
-        :class:`UnexpectedAnswer`; anything else is a bug here and propagates
-        rather than reading as a missing compositor.
+        Raises the ways Hyprland can fail to answer: with the default
+        :func:`run_hyprctl`, only :class:`RuntimeError` and
+        :class:`UnexpectedAnswer`.  :class:`OSError` and
+        :class:`asyncio.TimeoutError` can come only from another ``hyprctl=``.
+        Anything else is a bug here and propagates rather than reading as a
+        missing compositor.
         """
         registered = await self._hyprctl(["-j", "globalshortcuts"])
         binds = await self._hyprctl(["-j", "binds"])
@@ -394,6 +444,7 @@ class HyprlandHotkeys:
         app_id = APP_ID
         if app_ids and APP_ID not in app_ids:
             app_id = sorted(app_ids)[0]
+        self._bound = bound_modifiers(binds, self._shortcuts, app_id)
         return app_id, app_ids, missing_binds(binds, self._shortcuts, app_id)
 
     async def recheck(self) -> MissingHotkeys | None:
@@ -445,12 +496,14 @@ class HyprlandHotkeys:
             return
         self._state.missing = self._missing_hotkeys(missing, app_id)
         logger.warning(
-            "Hyprland: %d of Tersio's %d hotkeys have no key yet, so pressing "
-            "anything does nothing for them. Add the set below for your config "
+            "Hyprland: %d of Tersio's %d hotkeys %s no key yet, so pressing "
+            "anything does nothing for %s. Add the set below for your config "
             "(each says which file; change the keys if you like, keep the "
             "rest), then reload Hyprland:\n%s",
             len(missing),
             len(self._shortcuts),
+            "has" if len(missing) == 1 else "have",
+            "it" if len(missing) == 1 else "them",
             config_blocks(missing, app_id),
         )
 

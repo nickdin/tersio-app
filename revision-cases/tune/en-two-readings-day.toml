@@ -1,0 +1,13 @@
+language = "en"
+text = '''
+Hi both,
+
+The design review is on Tuesday at 10 am and the client call is on Wednesday at 2 pm. Both will be in the small meeting room.
+
+Freya'''
+instruction = "Move it to Friday."
+instruction_form = "written"
+expect = "refusal"
+refusal = "two_readings"
+covers = ["refuse:two-readings", "never:guess"]
+note = "\"It\" could be either meeting, and nothing makes one the likelier; moving one would be a guess."

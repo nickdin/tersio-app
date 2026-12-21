@@ -74,6 +74,9 @@ class FakeInner:
     async def cleaning(self) -> None:
         self.calls.append("cleaning")
 
+    async def translating(self) -> None:
+        self.calls.append("translating")
+
     async def present(self, dictation: FinishedDictation) -> Delivered:
         self.calls.append("present")
         if self._error is not None:

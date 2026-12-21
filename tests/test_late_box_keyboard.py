@@ -54,7 +54,7 @@ class TicketedBox:
         self.keyboard = False
         self._queue: list = []
 
-    def show(self, text, note, buttons, *, mark=None):  # noqa: ANN001, ANN201
+    def show(self, text, note, buttons, *, mark=None, layout=None):  # noqa: ANN001, ANN201
         ticket = box.ShowTicket()
 
         def draw() -> None:

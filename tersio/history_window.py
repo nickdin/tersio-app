@@ -57,24 +57,26 @@ import dataclasses
 import itertools
 import logging
 import threading
-from collections.abc import Awaitable, Callable
-from datetime import date, datetime, timedelta
+from collections.abc import Awaitable, Callable, Coroutine
+from datetime import datetime
 from pathlib import Path
 
 from tersio import emplog, mirror
 from tersio.emplog import VERDICT_COPIED, VERDICT_EDITED, VERDICT_NEVER_SHOWN, VERDICT_WRONG
 from tersio.exception_text import exception_message, exception_text
 from tersio.history import (
-    DATES_REVERSED,
-    LAST_DAYS,
     SHOWN_AT_MOST,
     Filter,
     HistoryRow,
     HistoryView,
     Period,
     build,
+    on_days,
     parse_date,
+    period_days,
+    row_matches,
 )
+from tersio.loop_crossing import why_the_loop_cannot_take_it
 from tersio.playback import Playback
 from tersio.recording_state import RecordingState
 from tersio.verdict import NOT_WRITTEN, TOO_OLD, MarkResult, Marker
@@ -119,7 +121,7 @@ RECORDING_GONE = "The recording is gone"
 PLAY_WHILE_RECORDING = "A dictation is recording, so Play waits. Press it again when it is done."
 #: Said when a press names a dictation the list no longer has.
 ROW_GONE = "That dictation is no longer in the list"
-#: Said when the loop that carries the press has closed (Tersio is quitting).
+#: Said when the loop that carries the press has stopped or closed (Tersio is quitting).
 NOT_RUNNING = "Tersio is closing, so that could not be done"
 #: What the list says when the record holds no dictation, and nothing says why.
 NOTHING_YET = "No dictation has reached you yet."
@@ -135,32 +137,21 @@ def _narrow(everything: HistoryView, now: datetime, narrowed: Filter) -> History
     the rows and the counts :func:`tersio.history.build` would give for the same
     record, time and filter, without reading or building the record again (#487).
 
-    The days follow :func:`tersio.history.build`'s own: *today*, the last
-    :data:`~tersio.history.LAST_DAYS` calendar days, or two dates with either end
-    open, all in *now*'s zone.  Two dates in the wrong order list nothing and
-    say so.
+    The period and the day a row is on are asked of :mod:`tersio.history`, the
+    rules' one home (:func:`~tersio.history.period_days`,
+    :func:`~tersio.history.on_days`, #576), and so is the search
+    (:func:`~tersio.history.row_matches`, #574): this function keeps no rule of
+    its own.  Two dates in the wrong order list nothing and say so.
     """
-    first: "date | None" = None
-    last: "date | None" = None
-    today = now.date()
-    if narrowed.period is Period.TODAY:
-        first = last = today
-    elif narrowed.period is Period.LAST_SEVEN_DAYS:
-        first, last = today - timedelta(days=LAST_DAYS - 1), today
-    elif narrowed.period is Period.DATES:
-        first, last = narrowed.first, narrowed.last
-        if first is not None and last is not None and first > last:
-            return HistoryView(problem=DATES_REVERSED)
-    needle = narrowed.words.strip().casefold()
-    if first is None and last is None and not needle:
-        return everything
+    days = period_days(narrowed, now)
+    if isinstance(days, str):
+        return HistoryView(problem=days)
+    kept_by_days = on_days(now, *days)
     rows = []
     for row in everything.rows:
-        if first is not None or last is not None:
-            day = row.when.astimezone(now.tzinfo).date()
-            if (first is not None and day < first) or (last is not None and day > last):
-                continue
-        if needle and needle not in row.text.casefold():
+        if not kept_by_days(row.when):
+            continue
+        if not row_matches(row.text, row.searched_under, narrowed.words):
             continue
         rows.append(row)
     return HistoryView(rows=tuple(rows), total=everything.total, problem=everything.problem)
@@ -304,7 +295,10 @@ class HistoryPart:
         self._view = HistoryView()
         self._notice: "str | None" = None
         #: ``(stamp, words)``: the row a *Play* failed on and why; guarded by
-        #: :attr:`_lock`.  Cleared by the next *Play* press.
+        #: :attr:`_lock`.  Cleared by the next *Play* press; the refusal
+        #: :data:`PLAY_WHILE_RECORDING` is also cleared when the recording that
+        #: caused it ends, or the dictation's beginning fails (#554, #550), and
+        #: no other failure is.
         self._play_failure: "tuple[str, str] | None" = None
         self._typed_problem: "str | None" = None
         self._showing = False
@@ -321,6 +315,25 @@ class HistoryPart:
         #: finishes first.
         self._tickets = itertools.count(1)
         self._applied = 0
+        # One part per run, so the listener is never taken off (#554).
+        if recording is not None:
+            recording.listen(self._recording_changed)
+            recording.listen_beginning(self._recording_changed)
+
+    def _recording_changed(self, _now: bool) -> None:
+        """The recording, or a dictation's beginning, turned on or off.  When the
+        microphone is neither open nor opening, a *Play* refused because of it is
+        no longer true, so the row stops saying it (#554, #550).  Runs on the
+        event loop: takes the lock to clear one field and hands the news to the
+        drawing, no more.  The one place the refusal is cleared, for both."""
+        with self._lock:
+            if self._recording is not None and self._recording.busy:
+                return
+            failure = self._play_failure
+            if failure is None or failure[1] != PLAY_WHILE_RECORDING:
+                return
+            self._play_failure = None
+        self._changed()
 
     # ------------------------------------------------------------------
     # Being watched, and being read
@@ -527,17 +540,25 @@ class HistoryPart:
         self._changed()
 
     def _on_the_loop(
-        self, coroutine: "Awaitable[None]", done: "Callable[[BaseException | None], None]"
+        self,
+        make_work: "Callable[[], Coroutine[object, object, None]]",
+        done: "Callable[[BaseException | None], None]",
     ) -> None:
-        """Run *coroutine* on Tersio's loop and call *done* with what it raised
-        (``None`` for nothing), on whichever thread finishes it.  A loop that
-        is closed is said, never waited on."""
+        """Run what *make_work* makes on Tersio's loop and call *done* with what
+        it raised (``None`` for nothing), on whichever thread finishes it.  A
+        loop found stopped or closed is said, never waited on, and no coroutine
+        is made for it."""
+        gone = why_the_loop_cannot_take_it(self._loop)
+        if gone is not None:
+            logger.error("the history could not reach Tersio's loop: %s", gone)
+            self._say(NOT_RUNNING)
+            return
+        coroutine = make_work()
         try:
             future = asyncio.run_coroutine_threadsafe(coroutine, self._loop)
         except RuntimeError as exc:
-            close = getattr(coroutine, "close", None)
-            if close is not None:
-                close()
+            # The loop closed between the question above and this line.
+            coroutine.close()
             logger.error("the history could not reach Tersio's loop: %s", exception_text(exc))
             self._say(NOT_RUNNING)
             return
@@ -610,7 +631,7 @@ class HistoryPart:
             logger.info("%d characters copied from the history", len(copied))
             self._say(self._copy_words(stamp, outcome, edited, copied))
 
-        self._on_the_loop(copy_then_judge(), done)
+        self._on_the_loop(copy_then_judge, done)
 
     def _copy_words(
         self, stamp: str, outcome: "list[MarkResult]", edited: bool, copied: str
@@ -692,7 +713,7 @@ class HistoryPart:
                 self._no_longer_fresh(stamp)
             self._say(result.message)
 
-        self._on_the_loop(judge(), done)
+        self._on_the_loop(judge, done)
 
     def stop_playing(self) -> None:
         """Stop the recording playing, if one is, and put its button back."""
@@ -712,11 +733,18 @@ class HistoryPart:
         if self._player.playing == stamp:
             self.stop_playing()
             return
-        if self._recording is not None and self._recording.running:
-            # Played now, the microphone would hear it (#548): refuse, on the row.
-            with self._lock:
+        # Played now, the microphone would hear it (#548): refuse, on the row.
+        # The check is inside the lock that sets the refusal: a recording that
+        # ends between the two would otherwise leave the sentence stuck, because
+        # the listener (#554) found nothing to clear.  ``set_running`` and
+        # ``set_beginning`` write their flag before they tell listeners, so the
+        # two cannot interleave that way.
+        with self._lock:
+            refused = self._recording is not None and self._recording.busy
+            if refused:
                 self._notice = None
                 self._play_failure = (stamp, PLAY_WHILE_RECORDING)
+        if refused:
             self._changed()
             return
         if not Path(row.audio_path).exists():

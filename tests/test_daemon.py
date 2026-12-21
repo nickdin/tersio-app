@@ -31,7 +31,7 @@ from tersio.desktop import Window
 from tersio.shortcuts import Gesture, default_shortcuts
 from tersio.present import Delivered, FinishedDictation
 
-CLEANED_KEY, RAW_KEY, MARK_KEY, TRANSLATE_KEY = (s.id for s in default_shortcuts())
+CLEANED_KEY, RAW_KEY, MARK_KEY, TRANSLATE_KEY, REVISE_KEY = (s.id for s in default_shortcuts())
 
 
 class FakeRecorder:
@@ -55,6 +55,11 @@ class FakeRecorder:
         if self._stop_error is not None:
             raise self._stop_error
         self.stops += 1
+        return np.zeros(16000, dtype=np.float32)
+
+    def audio_so_far(self):  # noqa: ANN201
+        """What the real recorder hands over without stopping (GitHub issue #694):
+        one second of 16 kHz audio, as :meth:`stop` ends with."""
         return np.zeros(16000, dtype=np.float32)
 
     def close(self) -> None:
@@ -95,9 +100,25 @@ class FakeFocus:
         """The user changes window: every reading from now on answers *window*."""
         self._window = window
 
+    async def start(self) -> bool:
+        return True
+
+    async def close(self) -> None:
+        return None
+
     async def current(self) -> Window | None:
         self.readings += 1
         return self._window
+
+    async def bring_forward(self, window):  # noqa: ANN001, ANN202
+        from tersio.desktop import front
+
+        return front.done() if window else front.nothing_to_do()
+
+    async def wait_for_focus(self, window, timeout=1.0):  # noqa: ANN001, ANN202
+        from tersio.desktop import front
+
+        return await front.wait_until_focused(self.current, window, timeout=timeout)
 
 
 class FakePresenter:
@@ -133,6 +154,9 @@ class FakePresenter:
             raise self._error
 
     async def cleaning(self) -> None:
+        return None
+
+    async def translating(self) -> None:
         return None
 
     async def present(self, dictation: FinishedDictation) -> Delivered:

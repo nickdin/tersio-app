@@ -469,3 +469,98 @@ def test_the_release_address_is_not_personal_and_the_release_name_is_allowed(
     assert gate.personal_addresses(history) == [PERSONAL]
     assert not any(hit.startswith("first.md") for hit in hits)
     assert hits == ["surname.md:1: a personal address or a part of its name"]
+
+
+# --- which refs the gate reads (GitHub issue #555) ---------------------------
+
+CHECKPOINT = "refs/t3/checkpoints/session-one"
+
+
+def _commit_on_ref(repo: Path, ref: str, address: str, name: str) -> None:
+    """One commit by someone else, reachable only from ``ref``: the checked-out
+    branch, the index and the working tree stay as they were."""
+    env = {**os.environ, "GIT_CONFIG_GLOBAL": os.devnull, "GIT_CONFIG_NOSYSTEM": "1"}
+    for role in ("AUTHOR", "COMMITTER"):
+        env |= {f"GIT_{role}_NAME": name, f"GIT_{role}_EMAIL": address}
+    made = subprocess.run(
+        ["git", "-C", str(repo), "commit-tree", "HEAD^{tree}", "-p", "HEAD", "-m", "side"],
+        check=True, capture_output=True, text=True, env=env,
+    )
+    _git(repo, "update-ref", ref, made.stdout.strip())
+
+
+def _a_note_naming_the_second_address(tmp_path: Path) -> Path:
+    """A repository whose own history holds one personal address, and whose
+    shipped note names the surname of a second one that only a side ref holds."""
+    sources = _sources() | {"docs/note.md": f"Ask {SECOND_SURNAME}.\n"}
+    return _repo(tmp_path, sources)
+
+
+def test_a_checkpoint_ref_adds_no_personal_address(tmp_path, capsys) -> None:
+    """T3 Code's session checkpoints sit under ``refs/t3/`` on one machine and
+    on no plain clone; their author must not decide the verdict.
+
+    Red when ``history`` reads ``git log --all`` again: the second address
+    becomes personal, the note naming its surname is refused and the count
+    printed is 2."""
+    repo = _a_note_naming_the_second_address(tmp_path)
+    _commit_on_ref(repo, CHECKPOINT, SECOND, "Ada")
+
+    code, lines, _out = _run(tmp_path, repo, capsys)
+
+    assert code == 0, lines
+    assert lines[0].endswith("personal addresses checked: 1")
+
+
+@pytest.mark.parametrize("ref", ["refs/heads/side", "refs/tags/v1"])
+def test_a_branch_or_a_tag_that_is_not_checked_out_still_counts(tmp_path, capsys, ref) -> None:
+    """Guard: the work's own history is read from every local branch and every
+    tag, not from ``HEAD`` or ``main`` alone.
+
+    Red when ``history`` is narrowed to ``HEAD`` or one branch: the note naming
+    the second surname is then exported, and the exit code is 0."""
+    repo = _a_note_naming_the_second_address(tmp_path)
+    _commit_on_ref(repo, ref, SECOND, "Ada")
+
+    code, lines, out = _run(tmp_path, repo, capsys)
+
+    assert code == 1
+    assert lines == ["REFUSED docs/note.md:1: a personal address or a part of its name"]
+    _assert_nothing_written(tmp_path, out)
+
+
+def test_a_commit_only_a_detached_head_reaches_counts(tmp_path, capsys) -> None:
+    """The release is exported from a checked-out commit (docs/releasing.md
+    step 1), which may be detached: a commit made there is the work being
+    exported, though no branch, tag or remote-tracking branch holds it.
+
+    Red when ``history`` reads only branches, tags and remotes: the note naming
+    the second surname is then exported and the exit code is 0."""
+    repo = _a_note_naming_the_second_address(tmp_path)
+    _commit_on_ref(repo, "refs/heads/scratch", SECOND, "Ada")
+    _git(repo, "checkout", "-q", "--detach", "refs/heads/scratch")
+    _git(repo, "branch", "-q", "-D", "scratch")
+
+    code, lines, out = _run(tmp_path, repo, capsys)
+
+    assert code == 1
+    assert lines == ["REFUSED docs/note.md:1: a personal address or a part of its name"]
+    _assert_nothing_written(tmp_path, out)
+
+
+def test_a_remote_tracking_branch_counts_as_the_works_history(tmp_path, capsys) -> None:
+    """Guard of the chosen answer: ``refs/remotes/`` counts.  A clone holds the
+    other branches of the work there, and an address on one of them is as
+    much the author's as one on a local branch; reading it can only add a
+    refusal, never let an address through.
+
+    Red when ``history`` stops reading remote-tracking branches: the note
+    naming the second surname is then exported, and the exit code is 0."""
+    repo = _a_note_naming_the_second_address(tmp_path)
+    _commit_on_ref(repo, "refs/remotes/origin/side", SECOND, "Ada")
+
+    code, lines, out = _run(tmp_path, repo, capsys)
+
+    assert code == 1
+    assert lines == ["REFUSED docs/note.md:1: a personal address or a part of its name"]
+    _assert_nothing_written(tmp_path, out)

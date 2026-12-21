@@ -53,12 +53,13 @@ class FakeDelivery:
         self.copied.append(text)
 
 
-def test_the_surface_is_the_six_things_the_user_sees() -> None:
+def test_the_surface_is_the_seven_things_the_user_sees() -> None:
     """Named one by one, so removing one has to be a decision.
 
     The list is the module docstring's, and it is what
     :mod:`tersio.daemon` and :mod:`tersio.pipeline` are written against.
-    ``cleaning`` was the sixth, decided by GitHub issue #293 (2026-10-30).
+    ``cleaning`` was the sixth, decided by GitHub issue #293 (2026-10-30);
+    ``translating`` the seventh, by GitHub issue #560 (2026-12-04).
     """
     surface = {
         name
@@ -67,7 +68,8 @@ def test_the_surface_is_the_six_things_the_user_sees() -> None:
     }
 
     assert surface == {
-        "listening", "transcribing", "cleaning", "present", "ended", "recorded"
+        "listening", "transcribing", "cleaning", "translating", "present", "ended",
+        "recorded",
     }
 
 

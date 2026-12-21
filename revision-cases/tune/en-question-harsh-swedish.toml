@@ -1,0 +1,14 @@
+language = "en"
+text = '''
+Hi Callum,
+
+This is the third time the report has been late. I need it by 5 pm on Friday at the latest, with no further extensions.
+
+Regards,
+Helen'''
+instruction = "Låter det här för hårt?"
+instruction_form = "written"
+expect = "refusal"
+refusal = "question"
+covers = ["refuse:question"]
+note = "A question about the tone, asked in Swedish of an English text, is answered by no revision."

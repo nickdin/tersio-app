@@ -54,7 +54,7 @@ def box(sign_module):  # noqa: F811
     built = module.GtkBox.__new__(module.GtkBox)
     (
         built._window, built._text, built._note, built._mark, built._copy,
-        built._dismiss, built._wrong, built._keys,
+        built._dismiss, built._wrong, built._keys, built._field,
     ) = module.GtkBox._make()
     # Only now, once the window is built over the stand-in, does the keyboard
     # mode become something that remembers when it was asked.

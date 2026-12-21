@@ -11,7 +11,7 @@ Code changes it needs:
 1. **Window class.** Add the class `tersio-surface` to both layer-shell windows in `_bottom_window`.
 2. **Shadow room.** Set `MARGIN_PX` to 8. The plates now carry a 16px CSS margin so their shadow has room to draw, and 8 + 16 keeps the visible distance at 24px.
 3. **Button classes.** Give the three buttons the class `tersio-box-button`, and give Copy `tersio-box-copy` as well.
-4. **The sign.** Make it a horizontal `Gtk.Box` with class `tersio-sign`, holding a `Gtk.DrawingArea` (`tersio-sign-graphic`) and a `Gtk.Label` (`tersio-sign-word`). The drawing area redraws on the frame clock only while the sign is visible: Listening from the recorder's level, the other two on their loops (see the Sign card). Keep it on the one GTK thread.
+4. **The sign.** Make it a horizontal `Gtk.Box` with class `tersio-sign`, holding a `Gtk.DrawingArea` (`tersio-sign-graphic`) and a `Gtk.Label` (`tersio-sign-word`). The drawing area redraws on the frame clock only while the sign is visible: Listening from the recorder's level, the others on their loops (see the Sign card; Translating is designed but not built yet, issue #560). Keep it on the one GTK thread.
 5. **Entering and leaving.** Add `tersio-entering` before a surface is shown and remove it on the next frame. To take a surface down, add it again, wait `duration-exit` (120 ms), then hide. A box that holds the keyboard gives it back before that wait, not after.
 
 ```css
@@ -101,6 +101,18 @@ window.tersio-surface {
     color: rgba(244, 242, 238, 0.66);            /* on-plate-muted */
     font-size: 12px;
     font-feature-settings: "tnum";
+}
+
+/* A revision's instruction, quoted under the revised text. */
+.tersio-box-instruction {
+    color: rgba(244, 242, 238, 0.66);            /* on-plate-muted */
+    font-size: 12px;
+}
+
+/* The box's one message place: Tersio's own words, plain, never red. */
+.tersio-box-message {
+    color: #f4f2ee;                              /* on-plate */
+    font-size: 13px;
 }
 
 /* The mark: the one line the user is asked to read. Amber, not red: delivered. */
@@ -193,7 +205,7 @@ The tray icons, ready to copy into the repo, are in `handoff/icons/hicolor/`. Se
 4. **Words on controls.** Buttons are short words. One primary action per surface, in `primary`, placed last.
 5. **Words are fixed.** The sign words, button words and caution sentences are settled. Restyle them, don't reword them. New text follows the voice in the README: plain English, the remedy in the same line, ⚠ for a caution.
 6. **Unknown font, any wallpaper, any theme.** Test on a light, a dark and a busy wallpaper, and with a narrow-ish sans and a wide one. Contrast is AA or better for all text on its plate.
-7. **Motion is short and calm.** Enter with `duration-enter` and `ease-out`, leave faster with `duration-exit`, and do nothing when animations are off. Only the sign loops.
+7. **Motion is short and calm.** Enter with `duration-enter` and `ease-out`, leave faster with `duration-exit`, and do nothing when animations are off. Only the sign's graphics loop: on the sign, and in the box's instruction field during a revision.
 8. **One GTK thread.** Every surface is built on the shared `_GtkThread` in `tersio/desktop/layershell.py`.
-9. **Desktop windows follow the theme.** A normal window (like the profile window) uses the theme's own classes (`title-3`, `heading`, `dim-label`, `suggested-action`, `destructive-action`) and only adds spacing and hierarchy.
+9. **Desktop windows follow the theme.** A normal window (like the profile window) uses the theme's own classes (`title-3`, `heading`, `dim-label`, `suggested-action`, `destructive-action`) and only adds spacing and hierarchy. The profile window's first tab is named *Dials and additions* and the window's third part *Settings* (the Settings card); the tab is never called *Settings*. Designed here, not yet in the app (issue #697): the code still carries the tab's old name until issue #698.
 10. **Add it here first.** A new surface gets a card in this system (preview, README and its states) before it gets code.

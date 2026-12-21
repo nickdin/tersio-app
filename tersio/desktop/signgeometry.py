@@ -10,7 +10,9 @@ The strokes' numbers are read off the animated originals in
 round ends).  The module also holds a piece of motion that is *not* read off
 an original, whose constants were chosen: the smoother that moves Listening's
 bars with the microphone level (:class:`LevelBars`, GitHub issue #403).  Time zero is the originals' time zero.  For Listening and
-Cleaning that is exactly the still frame in ``docs/design/assets/sign/``.  For
+Cleaning that is exactly the still frame in ``docs/design/assets/sign/``; for
+Translating it is the still frame too (every line at full length and full
+opacity, as :func:`_translating` says).  For
 Transcribing the bars are the still frame's and the two written strokes have
 not been written yet, as in the original (its dash offset starts at the full
 length), so they are absent at time zero; the still frame is :func:`still`.
@@ -28,15 +30,20 @@ HEIGHT = 20
 LISTENING = "listening"
 TRANSCRIBING = "transcribing"
 CLEANING = "cleaning"
+TRANSLATING = "translating"
+#: The instruction field's own state during a revision (GitHub issue #633).  The
+#: sign never shows it, so no sign word names it.
+REVISING = "revising"
 
 #: The loop lengths, in seconds, from the originals.
-LOOP_SECONDS = {LISTENING: 1.4, TRANSCRIBING: 1.8, CLEANING: 2.0}
+LOOP_SECONDS = {LISTENING: 1.4, TRANSCRIBING: 1.8, CLEANING: 2.0, TRANSLATING: 2.4, REVISING: 2.2}
 
 #: The sign's words, which are fixed (``docs/design/components/Sign/README.md``).
 _STATE_OF_WORDS = {
     "Listening": LISTENING,
     "Transcribing": TRANSCRIBING,
     "Cleaning": CLEANING,
+    "Translating": TRANSLATING,
 }
 
 #: How long the graphic and the word take to cross-fade (token ``duration-state``).
@@ -117,7 +124,7 @@ def _keyframes(
 
 
 # --------------------------------------------------------------------------
-# The three states
+# The four states
 # --------------------------------------------------------------------------
 
 #: Listening's five bars: x, then the y1 and y2 keyframes (keyTimes 0, .2, .4, .6, .8, 1).
@@ -180,6 +187,105 @@ def _cleaning(phase: float) -> tuple[Line, ...]:
         shift = 40.0
     sweep = Line(2 + shift, 2, 2 + shift, 18, width=2.0, opacity=sweep_opacity)
     return lines + bits + (sweep,)
+
+
+def _per_segment(
+    values: tuple[float, ...],
+    times: tuple[float, ...],
+    eased: tuple[bool, ...],
+    phase: float,
+) -> float:
+    """Like :func:`_keyframes`, with the easing chosen per segment.
+
+    ``eased[i]`` says whether the segment from key *i* to key *i + 1* follows
+    the ease curve (``keySplines="0.45 0 0.55 1"``) or a straight line
+    (``0 0 1 1``), as the original's ``keySplines`` list does.
+    """
+    for index in range(len(values) - 1):
+        start, end = times[index], times[index + 1]
+        if phase <= end or index == len(values) - 2:
+            span = end - start
+            progress = 0.0 if span == 0 else min(max((phase - start) / span, 0.0), 1.0)
+            if eased[index]:
+                progress = _bezier_ease(progress, _EASE)
+            return values[index] + (values[index + 1] - values[index]) * progress
+    return values[-1]
+
+
+def _translating(phase: float) -> tuple[Line, ...]:
+    """Read off ``docs/design/components/Sign/motion/translating.svg``.
+
+    Two muted lines on the left, the turn (``>``, two diagonal lines of width 2,
+    which never moves) and two lines on the right.  A left line's start slides
+    toward its end, so it visibly shortens, then fades out; while it is
+    invisible it jumps back to full length (over 0.01 of the loop) and fades
+    in.  A right line fades out at full length; while it is invisible its end
+    jumps back to its start (zero length, over 0.01 of the loop), and it then
+    grows back to full length while fading in.  Time zero is the still frame.
+    """
+    hold = (False, False, False, False, False)
+    first_x = _per_segment(
+        (4, 4, 13, 13, 4, 4), (0.0, 0.24, 0.4, 0.42, 0.43, 1.0),
+        (False, True, False, False, False), phase,
+    )
+    first_opacity = _per_segment(
+        (1, 1, 0, 0, 1, 1), (0.0, 0.38, 0.42, 0.72, 0.84, 1.0), hold, phase,
+    )
+    second_x = _per_segment(
+        (4, 4, 9, 9, 4, 4), (0.0, 0.38, 0.54, 0.56, 0.57, 1.0),
+        (False, True, False, False, False), phase,
+    )
+    second_opacity = _per_segment(
+        (1, 1, 0, 0, 1, 1), (0.0, 0.52, 0.56, 0.72, 0.84, 1.0), hold, phase,
+    )
+    third_x = _per_segment(
+        (36, 36, 30, 30, 36, 36), (0.0, 0.18, 0.19, 0.32, 0.52, 1.0),
+        (False, False, False, True, False), phase,
+    )
+    third_opacity = _per_segment(
+        (1, 1, 0, 0, 1, 1), (0.0, 0.1, 0.18, 0.32, 0.36, 1.0), hold, phase,
+    )
+    fourth_x = _per_segment(
+        (40, 40, 30, 30, 40, 40), (0.0, 0.18, 0.19, 0.46, 0.66, 1.0),
+        (False, False, False, True, False), phase,
+    )
+    fourth_opacity = _per_segment(
+        (1, 1, 0, 0, 1, 1), (0.0, 0.1, 0.18, 0.46, 0.5, 1.0), hold, phase,
+    )
+    return (
+        Line(first_x, 6, 13, 6, opacity=first_opacity * MUTED_ALPHA, muted=True),
+        Line(second_x, 14, 9, 14, opacity=second_opacity * MUTED_ALPHA, muted=True),
+        Line(19, 5, 24, 10, width=2.0),
+        Line(24, 10, 19, 15, width=2.0),
+        Line(30, 6, third_x, 6, opacity=third_opacity),
+        Line(30, 14, fourth_x, 14, opacity=fourth_opacity),
+    )
+
+
+def _revising(phase: float) -> tuple[Line, ...]:
+    """A piece of the line is replaced (GitHub issue #633, approved mock-up).
+
+    Two pieces never move.  The old piece lifts 5 units and fades out; the new
+    one is written from the left in its place, stands, and fades out; then the
+    old one is back in place and fades in.  Time zero is the still frame.
+    """
+    lift = _keyframes(
+        (0, 0, 5, 5, 0, 0), phase, times=(0.0, 0.18, 0.36, 0.90, 0.91, 1.0),
+        splines=_EASE,
+    )
+    old = _keyframes(
+        (1, 1, 0, 0, 1), phase, times=(0.0, 0.18, 0.36, 0.90, 1.0), splines=_EASE
+    )
+    length = _keyframes(
+        (0, 0, 10, 10), phase, times=(0.0, 0.40, 0.66, 1.0), splines=_EASE
+    )
+    new = _keyframes((1, 1, 0, 0), phase, times=(0.0, 0.86, 0.95, 1.0), splines=_EASE)
+    strokes = [Line(4, 10, 11, 10), Line(34, 10, 40, 10)]
+    if old > 0:
+        strokes.append(Line(18, 10 - lift, 24, 10 - lift, opacity=old))
+    if length > 0 and new > 0:
+        strokes.append(Line(17, 10, 17 + length, 10, opacity=new))
+    return tuple(strokes)
 
 
 # --------------------------------------------------------------------------
@@ -251,13 +357,19 @@ class LevelBars:
         return tuple(bars)
 
 
-_MOMENTS = {LISTENING: _listening, TRANSCRIBING: _transcribing, CLEANING: _cleaning}
+_MOMENTS = {
+    LISTENING: _listening,
+    TRANSCRIBING: _transcribing,
+    CLEANING: _cleaning,
+    TRANSLATING: _translating,
+    REVISING: _revising,
+}
 
 
 def shapes(state: str, seconds: float) -> tuple[Line, ...]:
     """The strokes of *state* *seconds* into its loop, which repeats.
 
-    Raises ``KeyError`` for a state that is none of the three.
+    Raises ``KeyError`` for a state that is none of the five.
     """
     moment = _MOMENTS[state]
     loop = LOOP_SECONDS[state]

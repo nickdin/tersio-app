@@ -77,12 +77,13 @@ failures that do have a bus, a taken unit name and a refused scope, get the
 card.  The durable answer to all of this is issue #43's tray icon.
 
 **What the child costs, plainly.**  A second Python process for the whole run,
-idle in ``wait()`` — measured 2026-08-25 at 13 MB resident with
-:mod:`tersio.identity` imported and nothing else, which is what this process is,
-because it runs before a config, a bus or either Whisper model exists.  Against
-the hundreds of megabytes the models take, it is noise.  It also costs one level
-of process tree: killing the parent does not kill the child, which lives in a
-systemd scope of its own.  That half is not new — under ``os.execvp`` the
+idle in ``wait()`` — measured 2026-12-07 at 15 MB resident with what this
+process has loaded: the front door, this module and the log destination.  The
+daemon is imported only after :func:`ensure_own_identity` has returned, which in
+this process it never does, so no config, bus or Whisper model exists here.
+Against the hundreds of megabytes the models take, it is noise.  It also costs
+one level of process tree: killing the parent does not kill the child, which
+lives in a systemd scope of its own.  That half is not new — under ``os.execvp`` the
 process left the launcher's cgroup too — but it is now two PIDs where there was
 one.
 
@@ -201,17 +202,19 @@ APP_ID = "io.github.nickdin.Tersio"
 RELAUNCHED_ENV = "TERSIO_OWN_IDENTITY"
 
 #: Names the file descriptor the scoped copy answers its parent on, in the
-#: environment the parent hands it.  One byte down it means "a Tersio really is
-#: running in here".  An exit status cannot carry that: ``systemd-run``'s own
+#: environment the parent hands it.  One byte down it means "the scoped copy's
+#: Python has started in here"; it says nothing about whether the daemon's
+#: imports succeed.  An exit status cannot carry that: ``systemd-run``'s own
 #: refusal and a Tersio that started and crashed both come back as 1, and
 #: mistaking the second for the first would start a second Tersio on top of a
 #: dying one.  GitHub issue #58.
 HANDSHAKE_ENV = "TERSIO_IDENTITY_HANDSHAKE"
 
 #: How long the parent waits for that byte before deciding the scope will never
-#: carry a Tersio.  Generously long, because the child answers as the first
-#: thing it does after importing — so a healthy start cannot reach this, and a
-#: start slow enough to reach it is not healthy.  It exists so that a
+#: carry a Tersio.  Generously long, because the child answers from
+#: :func:`ensure_own_identity`, before it imports the daemon, ``asyncio`` or
+#: numpy — so a healthy start cannot reach this, and a start slow enough to
+#: reach it is not healthy.  It exists so that a
 #: ``systemd-run`` which hangs rather than fails cannot hang Tersio with it.
 HANDSHAKE_TIMEOUT_S = 30.0
 

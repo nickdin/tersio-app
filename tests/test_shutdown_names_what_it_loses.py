@@ -69,7 +69,7 @@ from tersio.shortcuts import Gesture, default_shortcuts
 from tersio.desktop.portal import PortalError, PortalTimeout
 from tersio.present import Delivered, FinishedDictation
 
-CLEANED_KEY, RAW_KEY, MARK_KEY, TRANSLATE_KEY = (s.id for s in default_shortcuts())
+CLEANED_KEY, RAW_KEY, MARK_KEY, TRANSLATE_KEY, _REVISE_KEY = (s.id for s in default_shortcuts())
 
 #: How long the driver waits for the run to reach a state it needs.  A bound
 #: rather than a measurement: nothing in this file waits for anything real, so
@@ -118,6 +118,11 @@ class FakePresenter:
     § Tests, GitHub issue #61).
     """
 
+    def standing_box_to_put_away(self):  # noqa: ANN201
+        """The box surface a dictation press asks with pasting off: none stands
+        here (GitHub issues #723, #725)."""
+        return None
+
     async def listening(self) -> None:
         return None
 
@@ -125,6 +130,9 @@ class FakePresenter:
         return None
 
     async def cleaning(self) -> None:
+        return None
+
+    async def translating(self) -> None:
         return None
 
     async def present(self, dictation: FinishedDictation) -> Delivered:
@@ -183,6 +191,16 @@ class FakeFocusGuard:
 
     async def current(self):  # noqa: ANN202
         return None
+
+    async def bring_forward(self, window):  # noqa: ANN001, ANN202
+        from tersio.desktop import front
+
+        return front.done() if window else front.nothing_to_do()
+
+    async def wait_for_focus(self, window, timeout=1.0):  # noqa: ANN001, ANN202
+        from tersio.desktop import front
+
+        return await front.wait_until_focused(self.current, window, timeout=timeout)
 
 
 class FakeNotifier:

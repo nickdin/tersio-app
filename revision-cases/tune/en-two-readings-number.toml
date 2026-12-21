@@ -1,0 +1,8 @@
+language = "en"
+text = '''We've booked room 4 for the workshop, and 6 people have signed up so far.'''
+instruction = "change the number to twelve"
+instruction_form = "whisper"
+expect = "refusal"
+refusal = "two_readings"
+covers = ["refuse:two-readings", "never:guess"]
+note = "The text holds two numbers, a room and a head count, and the instruction does not say which; either reading is plausible."

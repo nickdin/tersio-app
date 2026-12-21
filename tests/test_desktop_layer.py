@@ -446,7 +446,9 @@ def test_importing_the_surface_loads_no_toolkit() -> None:
         "import tersio.desktop as d\n"
         "assert callable(d.profile_window_surface)\n"
         "toolkit = [n for n in attempted if n == 'gi' or n.startswith('gi.')\n"
-        "           or n in ('tersio.desktop.profile_window_gtk', 'tersio.desktop.layershell')]\n"
+        "           or n in ('tersio.desktop.profile_window_gtk', 'tersio.desktop.history_page_gtk',\n"
+        "                    'tersio.desktop.window_widgets_gtk', 'tersio.desktop.layershell',\n"
+        "                    'tersio.desktop.instruction_field_gtk', 'tersio.desktop.revision_result_gtk')]\n"
         "assert toolkit == [], toolkit\n"
     )
     result = subprocess.run(

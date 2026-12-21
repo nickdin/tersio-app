@@ -86,6 +86,18 @@ window.tersio-surface {
     font-feature-settings: "tnum";
 }
 
+/* A revision's instruction, quoted under the revised text. */
+.tersio-box-instruction {
+    color: rgba(244, 242, 238, 0.66);            /* on-plate-muted */
+    font-size: 12px;
+}
+
+/* The box's one message place: Tersio's own words, plain, never red. */
+.tersio-box-message {
+    color: #f4f2ee;                              /* on-plate */
+    font-size: 13px;
+}
+
 /* The mark: the one line the user is asked to read. Amber, not red: delivered. */
 .tersio-box-mark {
     color: #ffcc66;                              /* caution */

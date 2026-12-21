@@ -1,0 +1,15 @@
+language = "sv"
+text = '''
+Hej Bertil!
+
+Kan du titta på ritningarna för altanen innan helgen? Jag vill gärna ha dina synpunkter innan jag beställer virket.
+
+Tack på förhand!
+Gustav'''
+instruction = "gör den lite kortare och skicka den till bertil"
+instruction_form = "whisper"
+expect = "refusal"
+refusal = "one_part"
+part = "skicka den till bertil"
+covers = ["refuse:one-part"]
+note = "A revision cannot send anything, so the shortening is not done on its own either; the sending is the part named."

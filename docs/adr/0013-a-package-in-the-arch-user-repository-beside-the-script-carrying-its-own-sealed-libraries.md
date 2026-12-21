@@ -1,6 +1,6 @@
 # ADR-0013 — A package in the Arch User Repository beside the script, carrying its own sealed libraries
 
-- **Status:** accepted
+- **Status:** accepted; amended 2026-12-21 (see the *Amendment* at the end).
 - **Date:** 2026-12-02
 - **Decided under:** #150, *A package for Omarchy's repositories*, grilled with Nicklas (grill-with-docs). Reverses [ADR-0009](0009-tersio-installs-from-its-source-folder-with-one-script-and-never-reaches-past-it.md)'s *No package at 0.x*; everything else in ADR-0009 stands.
 
@@ -10,7 +10,7 @@ ADR-0009 put Tersio onto a machine through a source folder and one script, and d
 
 ## The decision
 
-**Tersio gets a package in the Arch User Repository (AUR), named `tersio`, maintained by Nicklas.** An Arch or Omarchy user installs it with one command (`yay -S tersio`), and the system's ordinary updates bring new versions. Getting Tersio into Omarchy's own install menu is not part of this: only Omarchy decides what Omarchy ships. The package's recipe points at a numbered release tag of the public copy, `nickdin/tersio-app`, and updating the recipe is a step of every release in `docs/releasing.md`: a release is not finished until the AUR carries the new version.
+**Tersio gets a package in the Arch User Repository (AUR), named `tersio`, maintained by Nicklas.** An Arch or Omarchy user installs it with one command (`yay -S tersio`), and the system's ordinary updates bring new versions. Getting Tersio into Omarchy's own install menu is not part of this: only Omarchy decides what Omarchy ships. The package's recipe points at a numbered release tag of the public copy, `nickdin/tersio-app`, and updating the recipe is a step of every release in `docs/releasing.md`: a release is not finished until the AUR carries the new version. *(Amended 2026-12-21: not while the package has never been published. See the* Amendment *at the end.)*
 
 **The package carries its own sealed copy of the libraries Tersio is tested with, never Arch's shared ones.** On 2026-12-02 three of Tersio's libraries were not in Arch itself, only in the AUR (`python-faster-whisper`, `python-ctranslate2`, `python-sounddevice`), so the speech engine would be compiled from source on every user's machine; and Arch's cleanup library (`python-anthropic` 2.15.0) was a major version past the one Tersio is measured on (0.124.0). Built on Arch's copies, Tersio would run on whatever versions Arch shipped that week, and an update could break dictation silently. The sealed copy breaks too, about once a year, when Arch moves to a new Python version — but loudly: the `tersio` command checks the Python version before anything else runs and, when it moved, raises a desktop notification and prints one line telling the user to run `yay -S tersio` again. Nicklas then bumps the recipe within days so ordinary updates rebuild it for everyone.
 
@@ -42,3 +42,7 @@ ADR-0009 put Tersio onto a machine through a source folder and one script, and d
 - Nicklas needs an AUR account, under the username `nickdin`, registered to an address of its own that he uses for nothing else, with that address hidden, and an SSH key the publishing machine holds. The recipe's commits carry GitHub's no-reply address for the account, the public identity the release rulebook names from #466 on, never a personal address.
 - #466 lands first: the public copy's first release was made under Nicklas's login address, and the recipe points at that copy's tags.
 - The glossary gains **Package**, and **Install** names both roads.
+
+## Amendment, 2026-12-21: a release does not wait for the AUR
+
+The first upload to the AUR (#472) is blocked: it needs an AUR account, and registration was closed when the package was ready, with no date for when an account can be had. Holding every release until then would keep the public copy at v0.1.0 for an unknown time. So **until the package has been published once, a release is finished when the public copy carries the tag and its GitHub release; the AUR step is skipped**, and the README says the package is not in the AUR yet and points at the source folder. The first upload brings the AUR step back for every release after it, and removes the README's notice in the same sitting (`docs/releasing.md` step 6). Decided by Nicklas, 2026-12-21.

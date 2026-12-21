@@ -104,6 +104,9 @@ class _CapturingPresenter:
     async def cleaning(self) -> None:
         return None
 
+    async def translating(self) -> None:
+        return None
+
     async def present(self, dictation: FinishedDictation) -> Delivered:
         self.dictations.append(dictation)
         return Delivered(pasted=True)

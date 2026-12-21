@@ -1,0 +1,8 @@
+language = "en"
+text = '''The lift in block C is out of service until Monday. Please use the stairs or the lift in block D, which connects on the second floor.'''
+instruction = "uh move the second bullet point to the top"
+instruction_form = "whisper"
+expect = "refusal"
+refusal = "does_not_fit"
+covers = ["refuse:does-not-fit", "never:guess"]
+note = "The text has no bullet points, so the instruction fits nothing in it."

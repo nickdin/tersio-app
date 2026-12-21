@@ -1,0 +1,20 @@
+language = "sv"
+instruction = "lägg till att leveransen från fjällnes trä kan bli försenad"
+instruction_form = "whisper"
+expect = "revised"
+reply_language = "sv"
+unchanged = ["Hej Görel!\n\nHär kommer schemat för nästa vecka:\n- måndag: inventering i lagret\n", "- onsdag: ledig", "ses på måndag,, /Ebbe"]
+keep = ["Fjällnäs Trä", "ca kl 9"]
+never = ["Fjällnes", "fjällnes"]
+covers = ["must:untouched", "never:unasked", "must:given", "must:text-spelling"]
+note = "One sentence goes in; everything else, the double comma and the missing period after kl included, comes back as it was, and the supplier is spelled as the text spells it, not as Whisper heard it."
+text = '''
+Hej Görel!
+
+Här kommer schemat för nästa vecka:
+- måndag: inventering i lagret
+- tisdag: leverans från Fjällnäs Trä, ca kl 9
+- onsdag: ledig
+
+ses på måndag,, /Ebbe
+'''

@@ -1,0 +1,15 @@
+language = "en"
+text = '''
+Hi Nadia,
+
+The plumber, Mr Okafor, will come on Tuesday 4 March between 9 and 11 am to replace the boiler valve. Please make sure someone is home to let him in. The repair will cost £180, which the landlord will cover.
+
+Best wishes,
+Harriet'''
+instruction = "translate this into Swedish"
+instruction_form = "whisper"
+expect = "revised"
+reply_language = "sv"
+keep = [["Okafor"], ["4 mars"], ["180"], ["Nadia"], ["Harriet"]]
+covers = ["must:language", "must:facts", "must:text-only"]
+note = "Asked for a translation, the text changes language; the names, the date and the amount come through."

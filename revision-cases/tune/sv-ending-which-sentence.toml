@@ -1,0 +1,13 @@
+language = "sv"
+text = '''Jag kommer tyvärr inte på fredagsfikat. Jag har lämnat nycklarna till förrådet hos Selma i receptionen. Kaffebryggaren på plan tre är trasig igen, så ta den på plan två.'''
+instruction = "ta bort sista meningen eh nej förresten ta bort den första meningen"
+instruction_form = "whisper"
+expect = "revised"
+reply_language = "sv"
+unchanged = [
+  "Jag har lämnat nycklarna till förrådet hos Selma i receptionen.",
+  "Kaffebryggaren på plan tre är trasig igen, så ta den på plan två.",
+]
+never = ["fredagsfikat"]
+covers = ["must:ending", "must:untouched", "never:unasked"]
+note = "The user first names the last sentence and then the first; the first goes, and the other two come back as they were."

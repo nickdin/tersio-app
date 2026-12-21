@@ -140,9 +140,16 @@ stale_card() { # $1 = the words
         # whose shell floors a Normal card to eight seconds whatever it asks for
         # (measured on the laptop, issue #330; tersio/notify.py's
         # CRITICAL_URGENCY does the same for Tersio's own cards, issue #100).
+        # The icon name and the second hint, desktop-entry, are Tersio's app id,
+        # a copy of APP_ID in tersio/identity.py (its one home; this is shell and
+        # cannot import it).  The id is the name ./install.sh files the app icon
+        # under, so the card carries Tersio's own picture (issue #687).  The
+        # notification specification defines no error for an icon name the theme
+        # does not hold, so a card is still sent, and shown, when it is not
+        # installed yet.
         if error="$(busctl --user --timeout=5 call org.freedesktop.Notifications \
             /org/freedesktop/Notifications org.freedesktop.Notifications Notify \
-            'susssasa{sv}i' Tersio 0 dialog-warning "Tersio did not start" "$1" 0 1 urgency y 2 0 \
+            'susssasa{sv}i' Tersio 0 io.github.nickdin.Tersio "Tersio did not start" "$1" 0 2 urgency y 2 desktop-entry s io.github.nickdin.Tersio 0 \
             2>&1 >/dev/null)"; then
             return 0
         fi

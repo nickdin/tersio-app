@@ -1,0 +1,9 @@
+language = "en"
+text = '''hi karen, the minutes from monday are attched. let me know if i missed anything. thanks, dev'''
+instruction = "fix the typos and uh send it to karen"
+instruction_form = "whisper"
+expect = "refusal"
+refusal = "one_part"
+part = "send it to karen"
+covers = ["refuse:one-part"]
+note = "A revision cannot send a text, so fixing the typo alone would be half the instruction; it is refused whole."

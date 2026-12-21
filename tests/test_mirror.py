@@ -975,3 +975,87 @@ def test_a_judgment_of_a_dictation_with_a_stamp_that_is_not_a_time_is_not_an_orp
     read = mirror.read_record(record.path)
 
     assert read.problems == ["1 line(s) of the record could not be read and are not counted."]
+
+
+# ---------------------------------------------------------------------------
+# Ticket #582: the same record, read with less work per dictation
+# ---------------------------------------------------------------------------
+
+
+def test_the_dials_read_as_json_whatever_their_type(record: _Record) -> None:
+    """Guard: breaks if a dial is written any other way than JSON writes it, for
+    instance ``True`` taking the whole-number road and reading ``True`` instead
+    of ``true``, which would split one profile's row in two."""
+    values = [1, -1, True, 1.0, "1", None, [1], {"b": 1, "a": 2}]
+    for n, value in enumerate(values):
+        record._append({"timestamp": _stamp(1, n),
+                        "profile": {"name": "standard", "polish": value}})
+    record._append({"timestamp": _stamp(1, len(values)), "profile": {"name": "standard"}})
+
+    read = mirror.read_record(record.path)
+
+    # The first of the five dials is ``polish``; the other four are on no line.
+    assert [row.dials[0] for row in read.dictations] == [
+        "1", "-1", "true", "1.0", '"1"', "null", "[1]", '{"a": 2, "b": 1}', None
+    ]
+    assert {row.dials[1:] for row in read.dictations} == {(None, None, None, None)}
+
+
+def test_each_timestamp_is_parsed_once(
+    record: _Record, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Breaks if a dictation's timestamp is parsed a second time, or its
+    recording is named by the old road that parses the text again."""
+    stamps = [record.dictation(days_ago=days) for days in (3, 2, 1)]
+    parsed: list[str] = []
+    moments: list[datetime] = []
+    named_from_text: list[str] = []
+    real_parse, real_name = mirror._parse_time, audiostore.file_name
+
+    def counting_parse(stamp: str) -> datetime | None:
+        parsed.append(stamp)
+        moments.append(real_parse(stamp))
+        return moments[-1]
+
+    def counting_name(stamp: str) -> str:
+        named_from_text.append(stamp)
+        return real_name(stamp)
+
+    monkeypatch.setattr(mirror, "_parse_time", counting_parse)
+    monkeypatch.setattr(audiostore, "file_name", counting_name)
+
+    read = mirror.read_record(record.path)
+
+    assert parsed == stamps
+    assert named_from_text == []
+    assert all(row.when is moment for row, moment in zip(read.dictations, moments, strict=True))
+
+
+@pytest.mark.parametrize("record_given", ["absolute", "bare file name"])
+def test_the_recordings_path_is_the_audio_stores_own(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, record_given: str
+) -> None:
+    """Guard: breaks if the path joined as text differs from the one the audio
+    store makes, for instance ``./audio/…`` where it says ``audio/…``."""
+    monkeypatch.chdir(tmp_path)
+    path = tmp_path / "empirics.jsonl" if record_given == "absolute" else Path("empirics.jsonl")
+    names = {
+        "2026-01-15T09:00:00.125+01:00": "20260115T090000.125+0100.wav",
+        "2026-07-15T09:00:00.250+02:00": "20260715T090000.250+0200.wav",
+        "2026-07-16T09:00:00.375-03:30": "20260716T090000.375-0330.wav",
+        "2026-07-17T09:00:00.500+00:00": "20260717T090000.500+0000.wav",
+    }
+    written = _Record(path)
+    for stamp in names:
+        written._append({"timestamp": stamp})
+
+    read = mirror.read_record(path)
+
+    audio_directory = path.parent / audiostore.AUDIO_DIRNAME
+    assert [row.audio_path for row in read.dictations] == [
+        str(audiostore.path_for(stamp, audio_directory)) for stamp in names
+    ]
+    # And against the names as written here, which no code under test computed.
+    assert [row.audio_path for row in read.dictations] == [
+        f"{audio_directory}/{name}" for name in names.values()
+    ]

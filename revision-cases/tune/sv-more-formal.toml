@@ -1,0 +1,11 @@
+language = "sv"
+text = '''
+tja! kranen i köket har läckt sen i måndags och nu e det en pöl under diskbänken. kan nån komma och kolla på det innan fredag? jag e hemma efter 16. lägenhet 1102, Sorbusvägen 4.
+/Kim'''
+instruction = "gör det mer formellt"
+instruction_form = "whisper"
+expect = "revised"
+reply_language = "sv"
+keep = [["1102"], ["Sorbusvägen 4"], ["16"], ["fredag"], ["måndag"], ["Kim"]]
+covers = ["must:scope", "must:facts", "must:rewritten-spelling", "must:text-only"]
+note = "A wide instruction may rewrite every sentence and the capitals, but the flat number, the address, the days and the time all survive, and the rewritten sentences are correctly spelled."

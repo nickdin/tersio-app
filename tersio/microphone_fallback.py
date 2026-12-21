@@ -16,8 +16,8 @@ beside a recorder listening to the wrong room.
 **Written from a worker thread.**  The recorder opens its stream inside
 ``asyncio.to_thread``, so :meth:`report` and :meth:`clear` run there and call
 their listeners there.  A listener must do no more than hand the news to the
-event loop; :func:`tersio.daemon.announce_microphone_fallback` and the tray both
-cross with ``call_soon_threadsafe``.
+event loop; :func:`tersio.microphone_fallback_card.announce_microphone_fallback`
+and the tray both cross with ``call_soon_threadsafe``.
 """
 
 from __future__ import annotations

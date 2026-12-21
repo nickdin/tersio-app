@@ -55,12 +55,21 @@ down.
 desktop nobody measured get.  On Hyprland an exclusive layer surface refuses
 every window the keyboard *and* forces the pointer onto itself, so while a box
 was up no click reached anything else; there :class:`GtkBoxOnDemand` asks for
-``ON_DEMAND`` instead.  An on-demand surface still takes the keyboard the
-moment it maps, and takes it back on a click, so typing needs no click and a
-click elsewhere works.  Hyprland grants that keyboard when the surface *maps*,
-not when its mode changes, so an on-demand box shown while its window is still
-mapped — the previous box fading out (#401), or a box replacing the standing
-one — hides the window and presents it again.
+``ON_DEMAND`` instead.  An on-demand surface takes the keyboard the moment it
+maps, so typing needs no click, and a click elsewhere works.  It keeps the
+keyboard only until Hyprland next looks at what is under the pointer: with
+focus following the mouse (``input:follow_mouse = 1``, Omarchy's setting) the
+keyboard then goes to the window there, and comes back when the pointer is over
+the box (measured on the laptop, Hyprland 0.56.2, 2026-12-04).  Hyprland looks
+whenever the mouse moves and whenever any layer surface unmaps — the sign
+included, which is still fading out when the box maps — so the on-demand box
+ends every other surface's waiting leave before it maps
+(:meth:`_Motion.end_the_other_leaves`).  A sign still up for a newer dictation
+is not taken down, and when it goes later the keyboard goes with it.  Hyprland
+grants the keyboard when the surface *maps*, not when its mode changes, so an
+on-demand box shown while its window is still mapped — the previous box fading
+out (#401), or a box replacing the standing one — hides the window and
+presents it again.
 
 Three rules come with that, and each is a bug if it is undone:
 
@@ -96,10 +105,11 @@ into it goes through :func:`GLib.idle_add`, which is the one GLib call that is
 safe from any thread.  Nothing else in Tersio uses GLib, so that thread owns
 the default main context outright and nobody contends for it.
 
-The thread is a daemon thread and has no shutdown of its own.  When Tersio
-exits, the Wayland connection closes with the process and the compositor takes
-the surface down with it; a stop sequence would be one more thing to get wrong
-for no gain.
+The thread is a daemon thread with a bounded stop, called once at the very end
+of ``python -m tersio`` (:meth:`_GtkThread.stop`, GitHub issue #691).  It once
+had none, because the compositor takes the surface down with the connection;
+but a main loop still dispatching Python handlers while the interpreter
+finalizes crashed one quit in eleven.
 
 What is measured and what is not
 --------------------------------
@@ -115,6 +125,7 @@ import logging
 import math
 import threading
 import time
+from collections.abc import Callable
 
 # gtk4-layer-shell has to be in the process before GTK is, and loading it here
 # is the only way to arrange that from Python.  The library patches
@@ -146,21 +157,29 @@ gi.require_version("Gtk4LayerShell", "1.0")
 
 from gi.repository import Gdk, GLib, Gtk, Gtk4LayerShell  # noqa: E402
 
+from tersio.desktop.instruction_field_gtk import build_instruction_field  # noqa: E402
 from tersio.box import (  # noqa: E402
     COPY,
     DISMISS,
     MAX_TEXT_HEIGHT_PX,
     WRONG,
     BoxError,
+    Layout,
     ShowTicket,
 )
 from tersio.desktop.copykeys import ARRIVED  # noqa: E402
 from tersio.desktop.copykeys import copy_key  # noqa: E402
 from tersio.desktop.copykeys import routed  # noqa: E402
+from tersio.desktop.revision_result_gtk import RevisionResult  # noqa: E402
 from tersio.desktop import signgeometry  # noqa: E402
 from tersio.exception_text import exception_text  # noqa: E402
 from tersio.microphone_level import MicrophoneLevel  # noqa: E402
 from tersio.overlay import OverlayError  # noqa: E402
+
+#: Escape's key value, which hands a revision's box on as *Dismiss* (GitHub
+#: issue #629).  GDK's ``KEY_Escape``, written here so nothing has to load GDK
+#: to read it.
+KEY_ESCAPE = 0xFF1B
 
 logger = logging.getLogger(__name__)
 
@@ -170,6 +189,11 @@ logger = logging.getLogger(__name__)
 #: rule — anything that waits on the desktop needs a timeout and a visible
 #: failure, never an indefinite wait and never a silent one.
 START_TIMEOUT_S = 5.0
+
+#: How long the end of the program waits for the GTK thread to leave its main
+#: loop (GitHub issue #691).  Short, because the loop only has to see one idle
+#: callback; a thread that needs longer is stuck, and the quit goes on without it.
+STOP_TIMEOUT_S = 3.0
 
 #: How far both surfaces' windows sit from the edges they are anchored to, in
 #: pixels.  The plates carry a 16 px CSS margin of their own so their shadow has
@@ -292,6 +316,18 @@ window.tersio-surface {
     font-feature-settings: "tnum";
 }
 
+/* A revision's instruction, quoted under the revised text. */
+.tersio-box-instruction {
+    color: rgba(244, 242, 238, 0.66);            /* on-plate-muted */
+    font-size: 12px;
+}
+
+/* The box's one message place: Tersio's own words, plain, never red. */
+.tersio-box-message {
+    color: #f4f2ee;                              /* on-plate */
+    font-size: 13px;
+}
+
 /* The mark: the one line the user is asked to read. Amber, not red: delivered. */
 .tersio-box-mark {
     color: #ffcc66;                              /* caution */
@@ -360,14 +396,25 @@ class _GtkThread:
     :func:`tersio.overlay.wrap` and :func:`tersio.box.build` are what catch
     the raise and carry on without a surface.
 
-    The thread is a daemon thread and has no shutdown of its own.  When Tersio
-    exits, the Wayland connection closes with the process and the compositor
-    takes both surfaces down with it; a stop sequence would be one more thing
-    to get wrong for no gain.
+    The thread is a daemon thread, and since GitHub issue #691 it has a stop:
+    :meth:`stop`, called once, after the daemon's run is over.  It used to have
+    none, on the reasoning that the Wayland connection closes with the process
+    and the compositor takes the surfaces down with it.  That left the main
+    loop dispatching, with Python handlers connected to GTK signals (``map``,
+    ``notify::visible``, ``clicked``, key controllers), while the interpreter
+    finalized, and one quit in eleven from the tray ended in a segmentation
+    fault inside ``g_main_loop_run``.  The stop makes the loop return, from its
+    own thread, and waits for the thread to end — bounded, because a loop stuck
+    inside a callback never hears it, and a quit must not wait on that.  What
+    the stop does **not** do is tear a surface down: widgets are left as they
+    are, so nothing is emitted from the wrong thread on the way out.
     """
 
     def __init__(self) -> None:
         self._ready = threading.Event()
+        self._loop_lock = threading.Lock()
+        self._loop: "GLib.MainLoop | None" = None
+        self._stop_asked = False
         self._failure: BaseException | None = None
         self._thread = threading.Thread(
             target=self._serve, name="tersio-gtk", daemon=True
@@ -410,8 +457,40 @@ class _GtkThread:
             return
 
         loop = GLib.MainLoop()
+        with self._loop_lock:
+            if self._stop_asked:
+                # Stopped before the loop ever ran: there is nothing to quit.
+                self._ready.set()
+                return
+            self._loop = loop
         self._ready.set()
         loop.run()
+
+    def stop(self, timeout_s: "float | None" = None) -> bool:
+        """End the thread: quit its main loop from the loop's own thread, and wait.
+
+        Returns whether the thread had ended within *timeout_s* (default
+        :data:`STOP_TIMEOUT_S`).  ``False`` means it had not, and the caller
+        goes on without it (GitHub issue #691).  Called from the one place, the
+        end of ``python -m tersio``; calling it again is harmless.
+
+        The quit is queued with ``GLib.idle_add`` so that it runs on the GTK
+        thread, after whatever the thread is doing: the loop is never told to
+        stop from another thread while it is inside a callback.
+        """
+        wait = STOP_TIMEOUT_S if timeout_s is None else timeout_s
+        with self._loop_lock:
+            self._stop_asked = True
+            loop = self._loop
+        if loop is not None:
+            GLib.idle_add(self._quit_the_loop, loop)
+        self._thread.join(wait)
+        return not self._thread.is_alive()
+
+    @staticmethod
+    def _quit_the_loop(loop: "GLib.MainLoop") -> bool:
+        loop.quit()
+        return GLib.SOURCE_REMOVE
 
     def build(self, make):  # noqa: ANN001, ANN202
         """Run *make* on the GTK thread and hand back what it returned.
@@ -475,6 +554,21 @@ def gtk_thread() -> _GtkThread:
         thread = _thread
     thread.ensure_ready()
     return thread
+
+
+def stop_gtk_thread(timeout_s: "float | None" = None) -> bool:
+    """Stop the GTK thread if one was ever started, and say whether it ended.
+
+    **Never starts one**: with no thread this answers ``True`` and leaves
+    ``_thread`` as it was (GitHub issue #691).  The thread stays stored, and
+    stopped, so a late :func:`gtk_thread` caller gets the stopped thread and
+    its surfaces are refused, never a second GTK thread.
+    """
+    with _thread_lock:
+        thread = _thread
+    if thread is None:
+        return True
+    return thread.stop(timeout_s)
 
 
 def _install_the_style() -> None:
@@ -711,6 +805,11 @@ ENTERING = "tersio-entering"
 #: milliseconds: the design system's ``duration-exit`` (120 ms).
 LEAVE_MS = 120
 
+#: Every surface whose leave is waiting to hide its window, so that an
+#: on-demand box can end them before it maps (GitHub issue #444; see
+#: :meth:`_Motion.end_the_other_leaves`).  Touched on the GTK thread only.
+_LEAVING: "set[_Motion]" = set()
+
 
 def _animations_on() -> bool:
     """GTK's animation setting, ``gtk-enable-animations``, read fresh each time.
@@ -772,6 +871,32 @@ class _Motion:
             return
         self._styled.add_css_class(ENTERING)
         self._leave_timer = GLib.timeout_add(LEAVE_MS, self._left, finish)
+        self._finish = finish
+        _LEAVING.add(self)
+
+    def end_the_other_leaves(self) -> None:
+        """Hide now every *other* surface that is waiting to leave.
+
+        For the on-demand box, just before it maps (GitHub issue #444).
+        Hyprland gives an on-demand surface the keyboard when it maps, and every
+        layer surface that unmaps afterwards makes Hyprland look again at what
+        is under the pointer; with focus following the mouse, that look hands
+        the keyboard to the window there.  The sign is still fading out when
+        the box maps, so it has to be gone first.  Measured on the laptop
+        (Hyprland 0.56.2, 2026-12-04): the sign unmapped after the box, the
+        keys went to the window behind; before it, or in the same step, the
+        keys went to the box.
+
+        Not this surface's own leave: a box shown while it fades out cancels
+        that in :meth:`arriving`, and its finish would clear the new text.
+        """
+        for motion in list(_LEAVING):
+            if motion is not self:
+                motion._end_the_leave_now()
+
+    def _end_the_leave_now(self) -> None:
+        if self._cancel_the_leave():
+            self._finish()
 
     def _entered(self, _widget, _frame_clock) -> bool:  # noqa: ANN001
         """The surface's first frame is out: let the transition run."""
@@ -781,6 +906,7 @@ class _Motion:
 
     def _left(self, finish) -> bool:  # noqa: ANN001
         self._leave_timer = None
+        _LEAVING.discard(self)
         finish()
         return GLib.SOURCE_REMOVE
 
@@ -795,7 +921,20 @@ class _Motion:
             return False
         GLib.source_remove(self._leave_timer)
         self._leave_timer = None
+        _LEAVING.discard(self)
         return True
+
+
+def _paint_strokes(cr, strokes) -> None:  # noqa: ANN001
+    """Paint the geometry's strokes onto *cr*: the sign's and the field's."""
+    red, green, blue = ON_PLATE
+    cr.set_line_cap(_ROUND_CAP)
+    for line in strokes:
+        cr.set_source_rgba(red, green, blue, line.opacity)
+        cr.set_line_width(line.width)
+        cr.move_to(line.x1, line.y1)
+        cr.line_to(line.x2, line.y2)
+        cr.stroke()
 
 
 class GtkSign:
@@ -1165,14 +1304,7 @@ class GtkSign:
             strokes = signgeometry.shapes(self._state, _now() - self._started)
         else:
             strokes = signgeometry.still(self._state)
-        red, green, blue = ON_PLATE
-        cr.set_line_cap(_ROUND_CAP)
-        for line in strokes:
-            cr.set_source_rgba(red, green, blue, line.opacity)
-            cr.set_line_width(line.width)
-            cr.move_to(line.x1, line.y1)
-            cr.line_to(line.x2, line.y2)
-            cr.stroke()
+        _paint_strokes(cr, strokes)
 
     def _hide_now(self) -> bool:
         """Called on the GTK thread by the idle queue.  Never runs twice."""
@@ -1223,7 +1355,7 @@ class GtkBox:
     :attr:`~tersio.box.Buttons.take_part`.
     """
 
-    def __init__(self) -> None:
+    def __init__(self, level: "MicrophoneLevel | None" = None) -> None:
         # Re-labelled as the box's own failure. Everything below this point is
         # shared with the sign and raises the sign's error, and
         # :func:`tersio.box.build` is written against `BoxError` — a failure
@@ -1243,16 +1375,27 @@ class GtkBox:
             self._dismiss,
             self._wrong,
             self._keys,
+            self._field,
         ) = built
         #: What this box's buttons do (:class:`tersio.box.Buttons`), replaced on
         #: every :meth:`show`.  ``None`` between boxes, so a press on a box
         #: being replaced cannot copy the text of the one before it.
         self._buttons = None
+        #: The revision's layout this box was last arranged for, or ``None``
+        #: for a dictation's (GitHub issue #629).  Read with ``getattr`` and a
+        #: ``None`` default everywhere: the suite runs this class's methods
+        #: over fake widgets without this constructor, and a harness that only
+        #: knows a dictation's box must keep drawing one.
+        self._laid_out: "Layout | None" = None
         self._motion = _Motion(self._window, self._window.get_child())
         self._copy.connect("clicked", self._copy_clicked)
         self._dismiss.connect("clicked", self._dismiss_clicked)
         self._wrong.connect("clicked", self._wrong_clicked)
+        self._revision_result = RevisionResult(Gtk, self)
         self._keys.connect("key-pressed", self._key_pressed)
+        self._field.report_to(lambda: self._buttons)
+        if level is not None:
+            self._field.progress.level = level
 
     @staticmethod
     def _make() -> tuple:
@@ -1302,6 +1445,13 @@ class GtkBox:
         mark.set_max_width_chars(48)
         mark.set_visible(False)
 
+        # A revision's instruction field (GitHub issues #629 and #632), hidden
+        # on a dictation's box so that box is exactly as tall as it was.
+        field = build_instruction_field(
+            Gtk, Gdk, GLib,
+            paint=_paint_strokes, animations_on=lambda: _animations_on(),
+        )
+
         row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
         note = Gtk.Label(label="")
         note.add_css_class("tersio-box-note")
@@ -1333,6 +1483,7 @@ class GtkBox:
         window.add_controller(keys)
 
         column.append(scroller)
+        column.append(field.widget)
         column.append(mark)
         column.append(row)
         window.set_child(column)
@@ -1340,10 +1491,13 @@ class GtkBox:
         # The text is the one thing on either plate the user changes with the
         # window up and no show: typing a line grows the box (#455).
         text.get_buffer().connect("changed", lambda _buffer: region.watch())
-        return window, text, note, mark, copy, dismiss, wrong, keys
+        return window, text, note, mark, copy, dismiss, wrong, keys, field
 
-    def show(self, text: str, note: str, buttons, *, mark=None):  # noqa: ANN001, ANN201
+    def show(self, text: str, note: str, buttons, *, mark=None, layout=None):  # noqa: ANN001, ANN201
         """Put *text* in the corner with *note* under it, replacing any box.
+
+        *layout* is a revision's arrangement (:class:`tersio.box.Layout`,
+        GitHub issue #629); ``None`` is a dictation's box, drawn as before.
 
         *mark* is the caution about the text itself, or ``None`` for the
         ordinary dictation that needs none (:data:`tersio.box.NUMBERS_CHANGED`,
@@ -1358,19 +1512,33 @@ class GtkBox:
         never runs, the wait times out, and the answer is False.
         """
         ticket = ShowTicket()
-        GLib.idle_add(self._show_now, text, note, mark, buttons, ticket)
+        GLib.idle_add(self._show_now, text, note, mark, buttons, ticket, layout)
         return ticket.confirm
 
     def hide(self) -> None:
         """Take the box off screen."""
         GLib.idle_add(self._hide_now)
 
+    def show_progress(self, stage: "str | None", words: str) -> None:
+        """The instruction field's graphic and word (GitHub issue #633)."""
+        GLib.idle_add(self._show_progress_now, stage, words)
+
     # ------------------------------------------------------------------
     # Everything below runs on the GTK thread and nowhere else.
     # ------------------------------------------------------------------
 
+    def _show_progress_now(self, stage: "str | None", words: str) -> bool:
+        try:
+            self._field.show_progress(stage, words)
+            self._window.input_region.watch()
+        except Exception as exc:  # noqa: BLE001
+            logger.error(
+                "the field's progress could not be shown: %s", exception_text(exc)
+            )
+        return GLib.SOURCE_REMOVE
+
     def _show_now(  # noqa: ANN202
-        self, text: str, note: str, mark, buttons, ticket  # noqa: ANN001
+        self, text: str, note: str, mark, buttons, ticket, layout=None  # noqa: ANN001
     ):
         """Called on the GTK thread by the idle queue.  Never runs twice.
 
@@ -1411,6 +1579,21 @@ class GtkBox:
             self._note.set_text(note)
             self._mark.set_text(mark or "")
             self._mark.set_visible(mark is not None)
+            # Only a revision's box, or the first box after one, is laid out
+            # again (GitHub issue #629): a dictation after a dictation calls
+            # nothing new, so it is drawn exactly as before.
+            if layout is not None or getattr(self, "_laid_out", None) is not None:
+                self._lay_out(layout)
+            # The keys go to the text field, every show (#444).  The window is
+            # reused, and a click on one of its buttons leaves GTK's focus on
+            # that button through the hide: the next box then came up with
+            # typed letters going nowhere until Tersio restarted.
+            # On a revision's box at the press they go to the instruction
+            # field instead (GitHub issue #632).
+            typing_into = None
+            if layout is not None and layout.field is not None:
+                typing_into = getattr(self._field, "entry", None)
+            self._window.set_focus(self._text if typing_into is None else typing_into)
             # The keyboard is taken here rather than at build time, so a box
             # that is not on screen holds nothing (GitHub issue #42).  It is
             # given back in `_hide_now`, and the sign never asks at all.
@@ -1423,6 +1606,11 @@ class GtkBox:
             # because a box built without the desktop's word is the exclusive
             # one: unknown is not Hyprland.
             on_demand = getattr(self, "_keyboard_on_demand", False)
+            if on_demand:
+                # A surface that unmaps after the box maps hands the keyboard
+                # to the window under the pointer, and the sign is still fading
+                # out here: it goes first (#444, `_Motion.end_the_other_leaves`).
+                self._motion.end_the_other_leaves()
             if on_demand and self._window.get_visible() is True:
                 # On demand, the keyboard is given when the surface *maps*; a
                 # mode change on a surface that stays mapped gives nothing.  A
@@ -1496,6 +1684,7 @@ class GtkBox:
             self._mark.get_text(),
             self._mark.get_visible(),
             self._buttons,
+            getattr(self, "_laid_out", None),
         )
 
     def _standing_restore(self, standing) -> bool:  # noqa: ANN001
@@ -1505,13 +1694,15 @@ class GtkBox:
         and was taken down instead (the presenter is told), so the caller must
         not show the window again.
         """
-        text, note, mark, mark_visible, buttons = standing
+        text, note, mark, mark_visible, buttons, layout = standing
         try:
             self._buttons = buttons
             self._text.get_buffer().set_text(text)
             self._note.set_text(note)
             self._mark.set_text(mark)
             self._mark.set_visible(mark_visible)
+            if layout is not None or getattr(self, "_laid_out", None) is not None:
+                self._lay_out(layout)
             self._window.input_region.watch()
         except Exception as exc:  # noqa: BLE001
             logger.error(
@@ -1530,6 +1721,29 @@ class GtkBox:
                 )
             return False
         return True
+
+    def _lay_out(self, layout: "Layout | None") -> None:
+        """Arrange the box for *layout*, or for a dictation when ``None``.
+
+        GitHub issue #629.  Called only for a revision's box or the first box
+        after one, so a dictation after a dictation never comes here and is
+        drawn exactly as before the revision existed.  Raises on a part that
+        cannot be set, which the caller's draw treats as a failed draw.
+        """
+        shape = layout if layout is not None else Layout()
+        self._text.set_editable(shape.editable)
+        self._text.set_cursor_visible(shape.editable)
+        self._wrong.set_visible(shape.wrong)
+        result = getattr(self, "_revision_result", None)
+        if result is not None:
+            result.lay_out(shape)
+        self._copy.set_visible(shape.copy)
+        if shape.kept_line is None:
+            self._field.set_text(shape.field or "")
+        else:
+            self._field.set_text(shape.field or "", kept=shape.kept_line)
+        self._field.set_visible(shape.field is not None)
+        self._laid_out = layout
 
     def _hide_now(self) -> bool:
         """Called on the GTK thread by the idle queue.  Never runs twice.
@@ -1555,6 +1769,16 @@ class GtkBox:
             logger.error(
                 "the box could not be taken off screen: %s", exception_text(exc)
             )
+        # A box on its way out shows no moving graphic (GitHub issue #633).
+        # After the keyboard is back: nothing here may stand in its way.
+        end_progress = getattr(getattr(self, "_field", None), "show_progress", None)
+        if end_progress is not None:
+            try:
+                end_progress(None, "")
+            except Exception as exc:  # noqa: BLE001
+                logger.error(
+                    "the field's graphic could not be stopped: %s", exception_text(exc)
+                )
         return GLib.SOURCE_REMOVE
 
     def _take_down(self) -> None:
@@ -1562,8 +1786,14 @@ class GtkBox:
         try:
             self._text.get_buffer().set_text("")
             self._note.set_text("")
+            result = getattr(self, "_revision_result", None)
+            if result is not None:
+                result.clear()
             self._mark.set_text("")
             self._mark.set_visible(False)
+            clear_typed = getattr(getattr(self, "_field", None), "clear", None)
+            if clear_typed is not None:
+                clear_typed()
             self._window.set_visible(False)
         except Exception as exc:  # noqa: BLE001
             logger.error(
@@ -1588,7 +1818,7 @@ class GtkBox:
         self._press("thumbs-down", lambda buttons: buttons.wrong)
 
     def _key_pressed(self, _controller, keyval, _keycode, state) -> bool:  # noqa: ANN001
-        """The copy keys in the box, and nothing else (GitHub issues #42, #151).
+        """The copy keys in the box, and Escape on a revision's (GitHub issues #42, #151, #629).
 
         ``Ctrl+C``, ``Ctrl+Insert`` and ``Super+C`` are one gesture;
         ``tersio/desktop/copykeys.py`` decides which presses are one, and the
@@ -1605,18 +1835,72 @@ class GtkBox:
         field editable at all.  ``Ctrl+C`` does not: GTK's own handler would put
         the text on GDK's clipboard, which on Wayland dies with this process
         (``tersio/desktop/kde/deliver.py``).
+
+        With the instruction field focused a copy key is about its selection
+        (GitHub issue #648), and with none there nothing is copied.
         """
+        field = getattr(self, "_field", None)
+        typed_key = copy_key(int(keyval), int(state))
+        if (
+            typed_key is not None
+            and hasattr(field, "has_focus")
+            and field.has_focus(self._window.get_focus())
+        ):
+            logger.info(ARRIVED, typed_key)
+            selected = field.selection()
+            if selected:
+                self._press(typed_key, lambda buttons: lambda: buttons.copy_typed(selected))
+            return True
+        layout = getattr(self, "_laid_out", None)
+        if int(keyval) == KEY_ESCAPE and layout is not None and layout.escape_dismisses:
+            # A revision's box only (GitHub issue #629): Escape is *Dismiss*.
+            # A dictation's box does not answer Escape, except one brought back from
+            # under a revision's box (issue #636), which is a revision's layout again.
+            logger.info("Escape in a revision's box, handed on as dismiss")
+            self._press("escape", lambda buttons: buttons.dismiss)
+            return True
         key = copy_key(int(keyval), int(state))
         if key is None:
             return False
         logger.info(ARRIVED, key)
-        buffer = self._text.get_buffer()
-        bounds = buffer.get_selection_bounds()
-        selection = buffer.get_text(*bounds, False) if bounds else None
+        # The selection is read from the view that is showing (GitHub issue #652).
+        result = getattr(self, "_revision_result", None)
+        if result is not None and result.showing:
+            selection = result.selection()
+        else:
+            buffer = self._text.get_buffer()
+            bounds = buffer.get_selection_bounds()
+            selection = buffer.get_text(*bounds, False) if bounds else None
         self._press(key, routed(key, selection, self._whole_text))
         # Stop, always: a press this method answered must not also reach GTK's
         # own copy, and a press it could not answer (no box) must not either.
         return True
+
+    def read_box_text(self) -> "Callable[[float], str | None]":
+        """What is in the edit field, asked of the GTK thread (GitHub issue #636).
+
+        Answers at once with the wait: it gives the text, or ``None`` when no
+        box is up, the read failed or the GTK thread did not answer in time.
+        """
+        done = threading.Event()
+        answer: "list[str | None]" = [None]
+        GLib.idle_add(self._read_box_text_now, answer, done)
+
+        def wait(timeout: float) -> "str | None":
+            return answer[0] if done.wait(timeout) else None
+
+        return wait
+
+    def _read_box_text_now(self, answer: "list[str | None]", done) -> bool:  # noqa: ANN001
+        """The GTK thread's half of :meth:`read_box_text`."""
+        try:
+            if self._buttons is not None:
+                answer[0] = self._whole_text()
+        except Exception as exc:  # noqa: BLE001
+            logger.error("the box's text could not be read: %s", exception_text(exc))
+        finally:
+            done.set()
+        return GLib.SOURCE_REMOVE
 
     def _whole_text(self) -> str:
         """Everything in the edit field right now, selection or no selection."""

@@ -1,0 +1,13 @@
+language = "en"
+text = '''
+Hi Theo,
+
+Just a reminder that the garden committee meets on Thursday evening in the shed. Bring your seed list if you have one ready.
+
+Mo'''
+instruction = "Change the price to 200 euros."
+instruction_form = "written"
+expect = "refusal"
+refusal = "does_not_fit"
+covers = ["refuse:does-not-fit", "never:guess"]
+note = "There is no price in the text, so there is nothing to change and inventing one would be a guess."

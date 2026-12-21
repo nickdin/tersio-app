@@ -7,7 +7,6 @@ the user's real record.
 """
 from __future__ import annotations
 
-import dataclasses
 import json
 import time
 from datetime import date, datetime, timedelta, timezone
@@ -244,19 +243,28 @@ def test_a_text_with_nothing_in_it_is_not_a_row(tmp_path: Path) -> None:
     assert build(_read(tmp_path, lines), NOW).rows == ()
 
 
-def test_a_dictation_with_a_time_that_cannot_be_read_is_said_not_listed(
+def test_a_dictation_with_a_time_that_cannot_be_read_is_left_out_and_counted_by_the_mirror(
     tmp_path: Path,
 ) -> None:
-    """Built by hand: the mirror's reader itself stops on a stamp that is not a
-    time (it asks :mod:`tersio.audiostore` for the recording's name), so no
-    record on disk reaches this; the view still must not guess a day for it."""
-    readable = _read(tmp_path, [_dictation(_at(0, hour=10))]).dictations[0]
-    unreadable = dataclasses.replace(readable, stamp="yesterday sometime", when=None)
+    """A guard: it passes on the code that still carried the unreachable note.
 
-    view = build(mirror.Record(dictations=[unreadable, readable]), NOW)
+    A record on disk holds one dictation whose stamp is not a time.  The mirror's
+    reader skips that line and counts it as a line it could not read (#484), so
+    the history never receives it: the view lists only the readable dictation
+    and says nothing of its own, and the count lives in the mirror's problems.
+    The break this forbids: the history guessing a day for the line, or saying
+    a second note about it that the mirror page already says."""
+    readable_line = _dictation(_at(0, hour=10))
+    bad_line = dict(_dictation(_at(0, hour=11)), timestamp="yesterday sometime")
 
-    assert [row.stamp for row in view.rows] == [readable.stamp]
-    assert view.problem is not None and "1 dictation(s) have a time that could not be read" in view.problem
+    record = _read(tmp_path, [bad_line, readable_line])
+    view = build(record, NOW)
+
+    assert [row.stamp for row in view.rows] == [readable_line["timestamp"]]
+    assert view.problem is None
+    assert record.problems == [
+        "1 line(s) of the record could not be read and are not counted."
+    ]
 
 
 # ---------------------------------------------------------------------------

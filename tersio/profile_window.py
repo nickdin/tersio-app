@@ -3,15 +3,18 @@
 The **window** is opened from the tray menu's *Profiles…* entry (GitHub issue
 #352): the profiles with the active one and the locked one marked, the chosen
 profile's dials as words, its two additions, the three prompts as they are
-sent, and one line when cleaned dictation is off.  Every profile but Standard
+sent, and one line when cleaned dictation is off.  While the revision key is on,
+the revision's prompt stands beside the three, the same under every profile
+(#639).  Every profile but Standard
 can be edited and saved there (#354), renamed and deleted, and any profile
 copied (#355); what those do, and what is edited and not yet saved, is
 :mod:`tersio.profile_edit`'s.
 
 **Everything the window says is decided here, in plain data**, so a test reads
 what it shows without drawing anything.  The drawing is
-:mod:`tersio.desktop.profile_window_gtk`, which puts these strings on screen
-and holds no decision of its own.  Nothing here imports GTK: the drawing is
+:mod:`tersio.desktop.profile_window_gtk` (the window and the Profiles page,
+with the History page in :mod:`tersio.desktop.history_page_gtk`), which puts
+these strings on screen and holds no decision of its own.  Nothing here imports GTK: the drawing is
 reached only through :func:`_import_window`, the seam the tests replace, as
 they replace :func:`tersio.box._import_box` for the box.  The two have one
 shape: ``_import_box`` asks :func:`tersio.desktop.box_surface` for its class,
@@ -49,7 +52,6 @@ the new answer when it is opened again.
 from __future__ import annotations
 
 import dataclasses
-import json
 import logging
 import threading
 from collections.abc import Callable
@@ -65,12 +67,14 @@ from tersio.config import (
     addition_text,
     config_path,
     default_profile,
+    loads_settings,
     not_an_object_message,
 )
 from tersio.exception_text import exception_message, exception_text
 from tersio.history_window import HistoryPart
 from tersio.profile_edit import AdditionField, DialField, ProfileEditor
 from tersio.prompt_cli import measured_on, model_line
+from tersio.revision_prompt import REVISION_PROMPT
 from tersio.tray import CleanupState, cleanup_off_label
 
 logger = logging.getLogger(__name__)
@@ -120,6 +124,10 @@ PROMPT_VIEWS: "tuple[tuple[str, str, bool], ...]" = (
     ("English", ENGLISH, False),
     ("Translation", SWEDISH, True),
 )
+#: The heading of the revision's prompt, shown only while the revision key is
+#: on.  It belongs to no profile: no builder is asked and nothing is added to it
+#: (:mod:`tersio.revision_prompt`).
+REVISION_VIEW_TITLE = "Revision"
 
 
 @dataclasses.dataclass(frozen=True)
@@ -279,8 +287,13 @@ def _profile_view(cfg: Config, profile: Profile, *, active: bool) -> ProfileView
                 TRANSLATION_NOTE,
             ),
         ),
-        prompts=tuple(
-            _prompt_view(cfg, profile, *prompt_view) for prompt_view in PROMPT_VIEWS
+        prompts=(
+            *(_prompt_view(cfg, profile, *prompt_view) for prompt_view in PROMPT_VIEWS),
+            *(
+                (PromptView(REVISION_VIEW_TITLE, REVISION_PROMPT),)
+                if cfg.revision_key
+                else ()
+            ),
         ),
         dial_fields=tuple(
             DialField(
@@ -305,16 +318,18 @@ def _profile_view(cfg: Config, profile: Profile, *, active: bool) -> ProfileView
     )
 
 
-def _cleanup_off(cleanup: CleanupState) -> "str | None":
+def _cleanup_off(cleanup: CleanupState, revision_key: bool) -> "str | None":
     remedy = cleanup.remedy
-    return None if remedy is None else cleanup_off_label(remedy)
+    if remedy is None:
+        return None
+    return cleanup_off_label(remedy, revision_key=revision_key)
 
 
 def view(cfg: Config, cleanup: CleanupState) -> WindowView:
     """What the window shows for the settings *cfg* and the state *cleanup*."""
     in_force = cfg.get_active_profile()
     return WindowView(
-        cleanup_off=_cleanup_off(cleanup),
+        cleanup_off=_cleanup_off(cleanup, cfg.revision_key),
         profiles=tuple(
             # The very object a dictation is cleaned with: two profiles may
             # share a name, or be equal in every field.
@@ -356,7 +371,7 @@ def read_config() -> Config:
 def _read_once(path: Path) -> Config:
     """The settings the window uses, from one reading of *path*."""
     text = path.read_text(encoding="utf-8")
-    data = json.loads(text)
+    data = loads_settings(text)
     if not isinstance(data, dict):
         raise ConfigNotUpdatable(not_an_object_message(path, data))
     shown = {
@@ -420,8 +435,9 @@ class ProfileWindow:
     running:
         The daemon's own settings.  Only the profiles and the active one are
         re-read while Tersio runs, so the model note under a prompt takes the
-        engine and the model from here.  Without it they come from what
-        *load* read.
+        engine and the model from here, and whether the revision key is on
+        (which was settled when the hotkeys were claimed).  Without it they
+        come from what *load* read.
     history:
         The history's part of the window (:class:`tersio.history_window.HistoryPart`).
         Without it the window has no history and :meth:`open_history` raises.
@@ -455,7 +471,10 @@ class ProfileWindow:
                 "the profile window cannot show the profiles: %s", exception_text(exc)
             )
             return WindowView(
-                cleanup_off=_cleanup_off(self._cleanup),
+                cleanup_off=_cleanup_off(
+                    self._cleanup,
+                    self._running is not None and self._running.revision_key,
+                ),
                 profiles=(),
                 problem=f"The profiles cannot be shown: {exception_message(exc)}",
             )
@@ -466,6 +485,7 @@ class ProfileWindow:
                 cfg,
                 cleanup_provider=self._running.cleanup_provider,
                 cleanup_model=self._running.cleanup_model,
+                revision_key=self._running.revision_key,
             )
         return dataclasses.replace(view(cfg, self._cleanup), file_text=file_text)
 
@@ -552,6 +572,7 @@ __all__ = [
     "NOT_A_LEVEL",
     "NO_ADDITION",
     "PROMPT_VIEWS",
+    "REVISION_VIEW_TITLE",
     "TITLE",
     "TRANSLATION_NOTE",
     "AdditionView",

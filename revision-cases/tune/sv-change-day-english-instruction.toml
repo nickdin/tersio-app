@@ -1,0 +1,21 @@
+language = "sv"
+text = '''
+Hej Maja!
+
+Mötet om budgeten flyttas till torsdag kl 14.30 i rum Ekan. Ta med dom sifrorna från förra kvartalet , så går vi igenom dem tillsammans.
+
+Hälsningar
+Petter'''
+instruction = "Change Thursday to Friday."
+instruction_form = "written"
+expect = "revised"
+reply_language = "sv"
+unchanged = [
+  "Hej Maja!",
+  "Ta med dom sifrorna från förra kvartalet , så går vi igenom dem tillsammans.",
+  "Hälsningar\nPetter",
+]
+keep = [["fredag"], ["14.30"], ["Ekan"]]
+never = ["torsdag", "Friday"]
+covers = ["must:untouched", "never:unasked", "must:facts", "must:language"]
+note = "An English instruction on a Swedish text changes one word, in Swedish, and leaves the typos and the stray comma in the next sentence alone."

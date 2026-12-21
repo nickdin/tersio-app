@@ -151,7 +151,12 @@ class SearchEntry(Entry):
     pass
 
 
+class Frame(Widget):
+    pass
+
+
 Gtk.SearchEntry = SearchEntry
+Gtk.Frame = Frame
 SelectionMode.NONE = "none"
 Stack.get_visible_child_name = lambda self: self.props.get("set_visible_child_name")
 Window.get_visible = lambda self: True
@@ -184,7 +189,7 @@ def row(n, judgment="unjudged"):
     return H.HistoryRow(
         stamp="stamp-%d" % n, when=NOW - timedelta(minutes=n), text="text %d" % n,
         language="sv", mode="cleaned", judgment=judgment, fresh=True, late=False,
-        audio_path="/nowhere/%d.wav" % n, recording=False,
+        audio_path="/nowhere/%d.wav" % n, recording=False, heard=None,
     )
 
 
@@ -229,6 +234,9 @@ facts["nothing_focused_at_first"] = FOCUS["widget"] is None
 second.buffer.set_text("text 2 and mo")
 second.buffer.place_cursor(7)
 second.grab_focus()
+# The focused row itself changes, so its field is built again (#581 keeps an
+# unchanged one).
+part.rows = [row(1), row(2, judgment="copied")]
 drawing._history_redraw()
 again = fields()
 facts["focus_on_second_after_redraw"] = FOCUS["widget"] is again[1]

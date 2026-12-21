@@ -20,6 +20,16 @@ It is a static HTML page Tersio writes and opens in the browser. It follows the 
 - **Notes:** a note beside a row label (e.g. "since 2026-11-20") is small and muted.
 - **The listing** of edited and wrong dictations is left-aligned and wraps.
 
+## The revisions' section
+
+Only on a page whose record holds a revision (#638); without one the page is unchanged. It comes after *The whole record*, covers the whole record, and is never mixed into the dictation counts.
+
+- A `mirror-h2` *Revisions* and one sentence with the number sent.
+- *Judgments*: a row per cleanup model and way of instruction (spoken, typed): copied, edited, thumbs-down, unjudged, pasted, never shown, not judged yet.
+- *Refusals*: a row per named case, *nothing to change* among them. *Failures*: a row per failure. Only cases that happened have a row, and a table with no row is left out.
+- *Edited and thumbed down*: when, judgment, instruction by, picked up, instruction, revised, edited, recording, side by side. The text columns keep their line breaks (`white-space: pre-wrap`, in a style written with the section).
+- Names of models and cases, and every text from the record, are escaped. Cells follow the tables above.
+
 ## Colour
 
 - Links and focus use `page-accent`.

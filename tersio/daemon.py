@@ -1,4 +1,4 @@
-"""The program that runs all day: four hotkeys, a microphone, and the pipeline.
+"""The program that runs all day: five hotkeys, a microphone, and the pipeline.
 
 This is where the halves built separately in Phases 1 to 4 meet.  Phase 1 gave
 the hotkey and the delivery, Phase 2 the microphone and Whisper, Phase 4 the
@@ -40,7 +40,7 @@ What starting it does, in this order
    exit (GitHub issue #11).  Above everything that takes anything, so a refusal
    costs the running instance nothing: no microphone, no models, no sweep of
    its kept audio, and above all no ``BindShortcuts``, which would delete the
-   running instance's four keys.  ``tersio/single_instance.py`` has the
+   running instance's five keys.  ``tersio/single_instance.py`` has the
    measurement behind it.
 5. **Prune the kept audio** — before the first hotkey exists, so the 90 days
    ``docs/record.md`` promises hold for a Tersio that is running and not being used,
@@ -53,7 +53,10 @@ What starting it does, in this order
    by default, because only pasting reads the window a dictation was spoken
    into and the default road is a box (GitHub issue #85,
    :func:`_focus_guard_for`).
-9. **Claim the four hotkeys** (three dictation keys and the mark key).
+9. **Claim the five hotkeys** (three dictation keys, the mark key and the
+   revision key, GitHub issue #629).  With
+   them claimed Tersio is ready, and when the engine is Anthropic its
+   library starts loading in the background (GitHub issue #599).
 10. **Put the icon in the panel** (GitHub issue #39) and wait for Quit or for
     an interrupt.  Last, because the icon's whole meaning is "Tersio is here
     and it will answer" — raised any earlier it would be saying that about a
@@ -173,6 +176,7 @@ from tersio import (
     overlay,
     pipeline,
     profile_window,
+    revision,
     single_instance,
     tray,
     version,
@@ -180,12 +184,18 @@ from tersio import (
 from tersio.audio import CapSignal, MicrophoneNotReady, Recorder, RecorderError
 from tersio.card_failure import CardFailure
 from tersio.exception_text import exception_text
-from tersio.microphone_fallback import MicrophoneFallback, fallback_words
+from tersio.microphone_fallback import MicrophoneFallback
+from tersio.microphone_fallback_card import announce_microphone_fallback
 from tersio.microphone_level import MicrophoneLevel
 from tersio.recording_state import RecordingState
 from tersio.playback import Playback
 from tersio.sounds import Sounds
-from tersio.cleanup import CleanupSource, CleanupUnavailable, log_plain_http_warning
+from tersio.cleanup import (
+    CleanupSource,
+    CleanupUnavailable,
+    load_anthropic_ahead,
+    log_plain_http_warning,
+)
 from tersio.config import Config
 from tersio.bus import CONNECT_TIMEOUT_S, session_bus
 from tersio.desktop import (
@@ -196,6 +206,7 @@ from tersio.desktop import (
     Focus,
     Hotkeys,
     NoDesktop,
+    Window,
     detect,
 )
 from tersio.fetchcard import CardFetchReporter
@@ -211,16 +222,26 @@ from tersio.present import (
 )
 from tersio.route import RoutedTranscriber, SettingRefused
 from tersio.shortcuts import (
+    HOLD_SECONDS,
     PRESS,
+    SHORTCUT_ID,
+    SHORTCUT_ID_MARK,
+    SHORTCUT_ID_RAW,
+    SHORTCUT_ID_REVISE,
+    SHORTCUT_ID_TRANSLATE,
+    SILENT_HOLD_LIMIT_S,
     START_GENERATION,
     BoxLeft,
     EndedAtCap,
     FinishedElsewhere,
     Gesture,
     HeardNothing,
+    HoldWasATap,
     Shortcut,
     default_shortcuts,
+    registered_shortcuts,
 )
+from tersio.silence import audio_has_speech
 from tersio.tray import CleanupState, Pause
 from tersio.transcribe import TranscriberError, fetches_reported_to
 from tersio.verdict import Marker
@@ -232,7 +253,7 @@ if TYPE_CHECKING:
 
     from tersio.cleanup import Cleaner
     from tersio.config import Profile
-    from tersio.desktop import Window
+    from tersio.revision import Revisions
 
 logger = logging.getLogger(__name__)
 
@@ -273,9 +294,18 @@ EXIT_ALREADY_RUNNING = 3
 #: one would make an accidental press look like a dictation.  ``strict=True``
 #: keeps the two sides honest: a dictation key added or removed without its mode, or a
 #: mode without its key, stops Tersio at import rather than silently mapping the wrong key to the wrong mode.
+#:
+#: **The revision key is held like a dictation key and is not one** (GitHub
+#: issue #629, spec #624 § The key and the gesture): it is taken out by name, so
+#: the guard keeps watching the three dictation keys and the revision key is
+#: never quietly paired with a mode.
 MODE_BY_SHORTCUT = dict(
     zip(
-        (s.id for s in default_shortcuts() if s.holdable),
+        (
+            s.id
+            for s in default_shortcuts()
+            if s.holdable and s.id != SHORTCUT_ID_REVISE
+        ),
         (pipeline.MODE_CLEANED, pipeline.MODE_RAW, pipeline.MODE_TRANSLATED),
         strict=True,
     )
@@ -389,6 +419,9 @@ class _ClipboardOnlyPresenter:
     async def cleaning(self) -> None:
         await self._inner.cleaning()
 
+    async def translating(self) -> None:
+        await self._inner.translating()
+
     async def present(self, dictation: FinishedDictation) -> Delivered:
         """Put the text on the clipboard, and say that is where it is.
 
@@ -414,6 +447,51 @@ class _ClipboardOnlyPresenter:
         # user to judge (GitHub issue #102).
         self._marker.never_shown(stamp)
         await self._inner.recorded(stamp)
+
+
+class _MakingWayPresenter:
+    """Delivers a dictation as usual only once no box of the revision's is in
+    the way.
+
+    Whether one is, is asked as the text is ready (GitHub issue #660), not as
+    the key is let go: the revision's box can change during the pipeline.  A
+    dictation that may not goes the clipboard-only road *aside* lays: with
+    pasting on it would land in the revision's box, with pasting off its box
+    would replace a line being typed there (GitHub issue #672).
+    """
+
+    def __init__(
+        self,
+        inner: Presenter,
+        aside: Presenter,
+        may_paste: "Callable[[], Awaitable[bool]]",
+    ) -> None:
+        self._inner = inner
+        self._aside = aside
+        self._may_paste = may_paste
+        self._chosen = inner
+
+    async def listening(self) -> None:
+        await self._inner.listening()
+
+    async def transcribing(self) -> None:
+        await self._inner.transcribing()
+
+    async def cleaning(self) -> None:
+        await self._inner.cleaning()
+
+    async def translating(self) -> None:
+        await self._inner.translating()
+
+    async def present(self, dictation: FinishedDictation) -> Delivered:
+        self._chosen = self._inner if await self._may_paste() else self._aside
+        return await self._chosen.present(dictation)
+
+    async def ended(self) -> None:
+        await self._inner.ended()
+
+    async def recorded(self, stamp: str | None) -> None:
+        await self._chosen.recorded(stamp)
 
 
 class _DeliveryNotingPresenter:
@@ -488,6 +566,9 @@ class _DeliveryNotingPresenter:
 
     async def cleaning(self) -> None:
         await self._inner.cleaning()
+
+    async def translating(self) -> None:
+        await self._inner.translating()
 
     async def present(self, dictation: FinishedDictation) -> Delivered:
         """Hand the text over, and note the moment it arrived."""
@@ -656,6 +737,48 @@ class _TellingMarker(Marker):
         return written
 
 
+@dataclass(eq=False)
+class _RevisionStart:
+    """One press of the revision key whose checks are still running."""
+
+    #: A stop arrived before there was anything to stop (GitHub issue #651).
+    stopped: bool = False
+    #: The gesture machine's count of starts when this press was reported, which
+    #: the undo of a short hold names (GitHub issue #735).
+    generation: "int | None" = None
+    #: How long the key was held when it was let go while the checks still ran,
+    #: if it was and the hold is one the silence check may read as a tap: judged
+    #: once the recording opens (GitHub issue #735).  ``None`` for no such release.
+    released_after_s: "float | None" = None
+
+
+@dataclass(eq=False)
+class _WindowReading:
+    """The window reading a dictation began, still running (GitHub issue #727).
+
+    Held as the dictation's target window and awaited where its text is
+    finished, before any box is drawn: one that is slow to answer is *unknown*
+    after :data:`tersio.revision.WINDOW_READING_WAIT_S`, and never delays the
+    text further.
+    """
+
+    task: "asyncio.Future[Window | None]"
+
+    async def result(self) -> "Window | None":
+        try:
+            return await asyncio.wait_for(
+                asyncio.shield(self.task), revision.WINDOW_READING_WAIT_S
+            )
+        except asyncio.TimeoutError:
+            self.task.cancel()
+            logger.warning(
+                "the window was not read within %.1f s of the press — it is "
+                "unknown, and the dictation goes on",
+                revision.WINDOW_READING_WAIT_S,
+            )
+            return None
+
+
 class Dictation:
     """Turns hotkey gestures into dictations, one at a time.
 
@@ -684,8 +807,18 @@ class Dictation:
         recording: "RecordingState | None" = None,
         sounds: "Sounds | None" = None,
         playback: "Playback | None" = None,
+        revisions: "Revisions | None" = None,
     ) -> None:
         self._cfg = cfg
+        # The revision's flow (GitHub issue #629), handed the revision key's
+        # instruction when its recording ends.  ``None`` is a Tersio whose
+        # revision key answers nothing but a line in the log.
+        self._revisions = revisions
+        # The abandons a dismissed revision box started, held until they
+        # finish: asyncio keeps only a weak reference to a running task.
+        self._abandon_tasks: set[asyncio.Task] = set()
+        #: The revision key's newest start while its checks run, else ``None``.
+        self._revision_start: "_RevisionStart | None" = None
         self._recorder = recorder
         # The start and stop tones (GitHub issue #31).  Built without one, a
         # Dictation dictates in silence, the way it pauses nothing without a
@@ -839,9 +972,11 @@ class Dictation:
         return stamp
 
     def _tell_logged_listeners(self, stamp: "str | None") -> None:
-        """Tell :attr:`logged_listeners` of a dictation whose line is written.
+        """Tell :attr:`logged_listeners` of a dictation or revision whose line
+        is written.
 
-        Called by :meth:`_run_pipeline` when the pipeline has ended, **not** from
+        The revision's flow calls it once its line and recording are written.
+        For a dictation it is called by :meth:`_run_pipeline` when the pipeline has ended, **not** from
         :meth:`_log_dictation`: the pipeline keeps the recording after it writes
         the line, and a listener told at the line reads a recordings folder that
         does not hold it yet, so the history would say the recording is gone
@@ -863,7 +998,7 @@ class Dictation:
         return self._pause.paused
 
     async def on_gesture(self, shortcut_id: str, action: str) -> None:
-        """React to one gesture from one of the four hotkeys.
+        """React to one gesture from one of the five hotkeys.
 
         A ``START`` also carries the gesture machine's count of starts, in
         :data:`~tersio.shortcuts.START_GENERATION`, set by the listener in the
@@ -894,6 +1029,18 @@ class Dictation:
             and self._recording_for != shortcut_id
         )
         if (
+            action in (PRESS, Gesture.START)
+            and self._revisions is not None
+            and self._revisions.revising()
+        ):
+            # While *Revising* shows every key does nothing, thumbs-down
+            # included (GitHub issue #635).
+            if action == Gesture.START:
+                self._reset(shortcut_id)
+            logger.debug("a revision is being sent — %s on %s does nothing",
+                         action, shortcut_id)
+            return
+        if (
             self._pause.paused
             and action in (PRESS, Gesture.START)
             and not finishes_a_recording
@@ -917,9 +1064,172 @@ class Dictation:
             # the point — the dictation being marked is the previous one.
             await self._mark_wrong()
         elif action == Gesture.START:
-            await self._start(shortcut_id, START_GENERATION.get())
+            if shortcut_id == SHORTCUT_ID_REVISE and self._recording_for is None:
+                # A beginning, not an ending: the revision key with nothing
+                # recording (GitHub issue #629).  Pressed while a dictation
+                # records, it goes to :meth:`_start` and finishes that one.
+                await self._begin_revision(START_GENERATION.get())
+            else:
+                await self._start(shortcut_id, START_GENERATION.get())
         else:
-            await self._stop(shortcut_id, action)
+            # Only a hold is ever looked at (GitHub issue #694); a tap's second
+            # press, a lost release and every other ending go straight on.
+            if (
+                action == Gesture.STOP_HOLD
+                and shortcut_id == SHORTCUT_ID_REVISE
+                and self._remember_release_before_the_recording()
+            ):
+                return
+            since = self._recording_since
+            tap = (
+                await self._hold_was_a_tap(shortcut_id)
+                if action == Gesture.STOP_HOLD
+                else None
+            )
+            if tap:
+                return
+            # ``False`` is a hold taken back and then confirmed: the gesture was
+            # put back to a tap's state before the check, so ending the recording
+            # resets it again, with this start's own generation.  **Only the
+            # recording that was looked at is ended** (GitHub issue #732): while
+            # the check ran the key may have been pressed twice, the second
+            # press beginning a new recording that this late stop must not end.
+            await self._stop(
+                shortcut_id,
+                action,
+                reset_gesture=tap is False,
+                only_recording_since=since if tap is False else None,
+            )
+
+    def _remember_release_before_the_recording(self) -> bool:
+        """Keep a short hold of the revision key let go before its recording exists.
+
+        GitHub issue #735.  While the revision key's checks run there is no
+        recording to look at, so :meth:`_hold_was_a_tap` has nothing to read; the
+        release used to mark the revision start stopped, and the revision never
+        began.  A hold under :data:`~tersio.shortcuts.SILENT_HOLD_LIMIT_S` is
+        instead remembered on the start and judged by
+        :meth:`_judge_the_remembered_release` once the recording opens.  The
+        gesture machine is put back where a tap leaves it now, so a press that
+        comes before then is the tap's second press, as after any tap (#651).
+
+        Returns whether the release was remembered; ``False`` leaves it to end as
+        it always did (a long hold, no start waiting, or a press already reported
+        since).
+        """
+        start = self._revision_start
+        hold_s = HOLD_SECONDS.get()
+        if (
+            start is None
+            or start.stopped
+            or start.generation is None
+            or hold_s is None
+            or hold_s >= SILENT_HOLD_LIMIT_S
+            or self._recording_for is not None
+        ):
+            return False
+        if self._reset(SHORTCUT_ID_REVISE, HoldWasATap(start.generation)) is False:
+            return False
+        start.released_after_s = hold_s
+        return True
+
+    async def _judge_the_remembered_release(self, start: "_RevisionStart") -> None:
+        """Judge, with the recording open, a release :meth:`_remember_release_before_the_recording` kept.
+
+        The same judgment a hold gets once its recording runs: a silent one is a
+        tap and the box goes on listening; speech in the audio so far, no audio
+        yet or a check that failed ends the recording as a hold.
+        """
+        hold_s = start.released_after_s
+        since = self._recording_since
+        tap = await self._hold_was_a_tap(SHORTCUT_ID_REVISE, hold_s)
+        if tap:
+            return
+        await self._stop(
+            SHORTCUT_ID_REVISE,
+            Gesture.STOP_HOLD,
+            reset_gesture=tap is False,
+            only_recording_since=since if tap is False else None,
+        )
+
+    async def _hold_was_a_tap(
+        self, shortcut_id: str, hold_s: "float | None" = None
+    ) -> "bool | None":
+        """Decide whether a hold that has just ended was really a tap (GitHub issue #694).
+
+        Nicklas, 2026-12-14, Option A.  A key let go after the tap window and
+        before :data:`~tersio.shortcuts.SILENT_HOLD_LIMIT_S` whose audio so far
+        has no speech in it was meant as a tap: letting go of Super before E
+        takes that long.  Read as a hold it ends the recording, Whisper's silence
+        filter removes all of it, and the user is told *No instruction heard* (or
+        ``empty``) for a press that was not an instruction.
+
+        **The check runs before anything the user can see or hear changes**: the
+        field is still open to typing, the revision start is not marked stopped,
+        the recorder is not stopped, the sign and the box are not told, no stop
+        sound plays.  All of that is :meth:`_stop`'s, and a tap never reaches it.
+
+        Returns ``True`` for a tap: the gesture machine has been put back where a
+        tap leaves it, the recording runs on, and nothing more is done.  ``False``
+        for a hold that was looked at and ends as a hold — speech in the audio,
+        no audio yet, or a check that failed (said loudly, below) — which the
+        caller ends with a reset of the gesture, because it was undone first.
+        ``None`` for a hold that is not a candidate (no recording of this key,
+        no generation to name, or held the limit's own length or more) and for
+        one whose undo the gesture machine refused because a later press had
+        been reported (GitHub issue #733), which end exactly as they always did.
+
+        **The undo comes first, before any await**, so that a press of the key
+        arriving while the check runs is read as a tap's second press (the stop
+        it means) and never as a new start behind a recording that is still
+        running; the gesture machine has already said ``STOP_HOLD`` and would
+        otherwise be idle for exactly that long.
+        """
+        if hold_s is None:
+            hold_s = HOLD_SECONDS.get()
+        generation = self._recording_generation
+        if (
+            hold_s is None
+            or hold_s >= SILENT_HOLD_LIMIT_S
+            or self._recording_for != shortcut_id
+            or generation is None
+        ):
+            return None
+        if self._reset(shortcut_id, HoldWasATap(generation)) is False:
+            # A press was reported after the release, before this handler ran
+            # (GitHub issue #733): the machine did not take the hold back, and
+            # that press is a start waiting behind this stop.  The hold ends as
+            # it always did, and the start then begins the next recording.
+            return None
+
+        def look() -> "bool | None":
+            audio = self._recorder.audio_so_far()
+            if audio is None or len(audio) == 0:
+                return None
+            return bool(audio_has_speech(audio))
+
+        try:
+            speech = await asyncio.to_thread(look)
+        except Exception as exc:
+            logger.error(
+                "%s was let go after %.2f s and the silence check failed (%s) — "
+                "ending the press as an ordinary hold",
+                shortcut_id, hold_s, exception_text(exc), exc_info=exc,
+            )
+            return False
+        if speech is None:
+            logger.debug(
+                "%s was let go after %.2f s with no audio recorded yet — "
+                "ending the press as an ordinary hold", shortcut_id, hold_s,
+            )
+            return False
+        if speech:
+            return False
+        logger.debug(
+            "%s was let go after %.2f s with no speech in it — read as a tap, "
+            "the recording goes on", shortcut_id, hold_s,
+        )
+        return True
 
     async def _mark_wrong(self) -> None:
         """Thumbs-down, and say what happened.
@@ -941,9 +1251,25 @@ class Dictation:
     async def _start(
         self, shortcut_id: str, generation: "int | None" = None
     ) -> None:
-        """Begin recording; or, when the other key's recording runs, finish it."""
+        """Begin recording; or, when the other key's recording runs, finish it.
+
+        While a revision's instruction is typed a dictation key does neither,
+        and nothing is said: its box would replace the revision's and the typed
+        line be lost (GitHub issue #646).
+        """
         finishes = False
         async with self._state_lock:
+            if (
+                shortcut_id != SHORTCUT_ID_REVISE
+                and self._revisions is not None
+                and self._revisions.being_typed()
+            ):
+                logger.info(
+                    "%s begins nothing while a revision's instruction is typed",
+                    shortcut_id,
+                )
+                self._reset(shortcut_id)
+                return
             if self._recording_for is not None:
                 if self._recording_for == shortcut_id:
                     # **This cannot happen, and it is logged rather than
@@ -1024,96 +1350,406 @@ class Dictation:
 
         if finishes:
             await self._end_from_elsewhere(
-                f"{shortcut_id} (the {MODE_BY_SHORTCUT.get(shortcut_id, '?')} key)",
+                f"{shortcut_id} (the "
+                f"{'revision' if shortcut_id == SHORTCUT_ID_REVISE else MODE_BY_SHORTCUT.get(shortcut_id, '?')}"
+                " key)",
                 pressed=(shortcut_id, generation),
             )
 
-    async def _begin_locked(
-        self, shortcut_id: str, generation: "int | None" = None
-    ) -> None:
-        """Open the microphone and claim it.  Caller holds the state lock."""
-        mode = MODE_BY_SHORTCUT.get(shortcut_id, pipeline.MODE_RAW)
+    def _dictation_underway(self) -> bool:
+        """Whether a recorded dictation's text has yet to reach the user.
 
-        # Read the focused window before opening the microphone: this is the
-        # window the user is looking at as they press the key, and opening a
-        # stream takes long enough for that to stop being true.
-        self._target_window = await self._focus.current() if self._focus else None
-        # The profiles and the active one are read from config.json as each
-        # dictation begins (ADR-0012), off the event loop like the rest of the
-        # file work here.  A config with no file reads nothing
-        # (``Config.reread_profiles`` returns at once).
-        await asyncio.to_thread(self._cfg.reread_profiles)
-        # Snapshot the profile now, so one changed mid-dictation cannot change
-        # what cleans this one.
-        self._profile = self._cfg.get_active_profile()
+        Not simply whether one is in flight: a dictation stays on that list
+        while its line and recording are written, after its box is up, and
+        nothing more of it will come to the screen then (GitHub issue #642).
+        """
+        return any(record.delivered is None for record in self._in_flight)
 
-        # A recording the history is playing stops first (#514): before the
-        # speaker is woken and before the microphone opens, so the microphone
-        # never hears it.  Off the event loop (a stream's stop is the card's);
-        # only the dictation keys come this way, the mark key does not.
-        if self._playback is not None and self._playback.active:
-            await asyncio.to_thread(self._playback.stop)
+    async def _begin_revision(self, generation: "int | None") -> None:
+        """The revision key, pressed with nothing recording (GitHub issue #629).
 
-        # Wake the speaker now, silently, so it is awake when the start sound
-        # is due: it takes longer to wake than the microphone takes to open
-        # (``tersio/sounds.py`` has the measurement).  Never raises and never
-        # waits; a recording that does not begin lets it sleep again below.
-        self._sounds.wake()
-        began = False
-        try:
-            await asyncio.to_thread(self._recorder.start)
-            began = True
-        except RecorderError as exc:
-            logger.error("could not start recording: %s", exception_text(exc))
-            # A microphone that opened and then delivered nothing carries its own
-            # sentence (tersio/audio.py, "The readiness gate"); anything else
-            # never opened at all.
-            await self._notifier.say(
-                exc.headline
-                if isinstance(exc, MicrophoneNotReady)
-                else "The microphone would not open"
+        The checks at the press run **before** the state lock (the key's lookup
+        can take seconds, and the other keys must keep answering), and are the
+        flow's (:meth:`tersio.revision.Revisions.press`).  Under the lock the
+        box comes up at once and the instruction's recording begins as a
+        dictation's does — readiness gate, start sound — **except that the
+        sign is never told** (spec #624 § The box: a revision never raises the
+        sign).  A recording that began while the checks ran wins: the revision
+        is dropped before anything is shown.
+
+        **A dictation still being transcribed or cleaned refuses the press**
+        (GitHub issue #642): its box would replace the revision's and the
+        instruction be thrown away.  Asked first, so nothing is read for a
+        press that cannot begin, and again under the lock, because a whole
+        recording fits inside the checks.
+        """
+        if self._revisions is None:
+            logger.error(
+                "the revision key was pressed, but this Tersio was started "
+                "without the revision's flow — nothing happens"
             )
-            self._reset(shortcut_id)
+            self._reset(SHORTCUT_ID_REVISE)
             return
+        if self._dictation_underway():
+            self._reset(SHORTCUT_ID_REVISE)
+            await self._revisions.refuse_for_a_dictation()
+            return
+        start = self._revision_start = _RevisionStart(generation=generation)
+        try:
+            # With a message in the box the key listens again for the same
+            # picked-up text, and the desktop is not read (GitHub issue #635).
+            session = self._revisions.told_session()
+            if session is None:
+                session = await self._revisions.press()
+            if session is None:
+                self._reset(SHORTCUT_ID_REVISE)
+                return
+            await self._open_revision(session, start, generation)
         finally:
-            # No recording, so no stop sound will come to let the speaker
-            # sleep — whatever ended the attempt, a refusal or a defect.
-            if not began:
-                self._sounds.rest()
+            if self._revision_start is start:
+                self._revision_start = None
 
-        # The start sound, here and nowhere earlier (GitHub issue #31):
-        # ``Recorder.start`` has returned, so the microphone has delivered its
-        # first block and *listening* is true.  Played on the press it would
-        # sound for a microphone that never opened, and silence after a press
-        # would no longer tell a dead hotkey from a dead microphone.  Never
-        # raises and never waits (``tersio/sounds.py``).
-        self._sounds.start()
+    async def _open_revision(
+        self,
+        session: "revision.Session",
+        start: _RevisionStart,
+        generation: "int | None",
+    ) -> None:
+        """Bring the checked revision's box up and begin its recording.
 
-        self._recording_for = shortcut_id
-        self._recording_generation = generation
-        # Told after the fields above so a tray repainting for it already sees
-        # a recording; cleared where ``_recording_for`` is (GitHub issue #279).
-        self.recording.set_running(True)
-        # Here rather than above the open: `Recorder.start` waits for the
-        # microphone's first block, so this is the moment audio really began
-        # arriving rather than the moment it was asked for.
-        self._recording_since = time.monotonic()
-        # Armed where the recording becomes real, and never disarmed — the
-        # reasons for both are :meth:`tersio.lostrelease.LostReleaseWatch.arm`'s.
-        if self._watch is not None:
-            self._watch.arm(shortcut_id, self._recording_since)
-        self._cap_target = (
-            asyncio.get_running_loop(), shortcut_id, self._recording_since
+        Unless the key was let go, or tapped again, while the checks ran: then
+        nothing begins (GitHub issue #651).  The key's gesture already counts
+        itself stopped, so it is not reset, which could wipe a newer start.
+        """
+        loop = asyncio.get_running_loop()
+        async with self._state_lock:
+            if start.stopped:
+                logger.info(
+                    "the revision key was let go while its checks ran — "
+                    "the revision does not begin"
+                )
+                return
+            # From here a stop finds the recording, waiting for this lock.  The
+            # start stays named until the recording is open: a short hold let go
+            # meanwhile is remembered on it (GitHub issue #735).
+            if self._dictation_underway():
+                self._reset(SHORTCUT_ID_REVISE)
+                await self._revisions.refuse_for_a_dictation()
+                return
+            if (
+                self._recording_for is not None
+                or self._pause.paused
+                # Enter sent a typed line while the checks ran.
+                or self._revisions.revising()
+            ):
+                logger.info(
+                    "a recording began, or a pause, while the revision key's "
+                    "checks ran — the revision does not begin"
+                )
+                self._reset(SHORTCUT_ID_REVISE)
+                return
+            session.keys_in_use = self._a_key_or_recording
+            session.keys_in_use_typed = self._a_key_or_recording_for_a_typed_line
+            if not await self._revisions.open(
+                session,
+                functools.partial(self._abandon_instruction_soon, loop),
+                key_held=self._revision_key_held,
+                losing_modifiers=self._revision_key_losing_modifiers,
+                hand_over=loop.call_soon_threadsafe,
+            ):
+                self._reset(SHORTCUT_ID_REVISE)
+                return
+            unopened = await self._begin_locked(
+                SHORTCUT_ID_REVISE, generation, tell_the_sign=False
+            )
+            began = self._recording_for == SHORTCUT_ID_REVISE
+        if not began:
+            await self._revisions.not_heard(
+                unopened or "The microphone would not open"
+            )
+        elif start.released_after_s is not None:
+            await self._judge_the_remembered_release(start)
+
+    def _a_key_or_recording(self) -> bool:
+        """Whether a Tersio key is down, or a recording runs or is opening.
+
+        Either way Ctrl+V would not paste what it was sent for, so the revised
+        text stays in the box (GitHub issue #661).
+        """
+        return self._a_key_or_recording_leaving_out(frozenset())
+
+    def _a_key_or_recording_for_a_typed_line(self) -> bool:
+        """:meth:`_a_key_or_recording` without ``tersio-revise``'s own reading.
+
+        For a revision whose instruction was typed (GitHub issue #708): the
+        line was entered by hand, so the revision key reading as held is a
+        release the desktop lost.  Any other key, and a recording running or
+        opening, still count.
+        """
+        return self._a_key_or_recording_leaving_out(frozenset({SHORTCUT_ID_REVISE}))
+
+    def _a_key_or_recording_leaving_out(self, left_out: frozenset[str]) -> bool:
+        if self._recording_for is not None or self._state_lock.locked():
+            return True
+        return self._listener is not None and any(
+            self._listener.held(shortcut.id)
+            for shortcut in default_shortcuts()
+            if shortcut.id not in left_out
         )
-        logger.info(
-            "%s dictation started — release or tap again to finish%s",
-            mode,
-            f" (into {self._target_window.describe()})" if self._target_window else "",
-        )
-        # The microphone is open, so *listening* is now true rather than
-        # hoped for.  GitHub issue #33 shows it on screen; today's presenter
-        # shows nothing, which is why this ticket is invisible.
-        await self._tell(self._presenter.listening, "listening")
+
+    def _revision_key_held(self) -> bool:
+        """Whether ``tersio-revise`` is down: the field takes nothing while it is."""
+        return self._listener is not None and self._listener.held(SHORTCUT_ID_REVISE)
+
+    def _revision_key_losing_modifiers(self) -> frozenset[str]:
+        """The modifiers whose release first loses ``tersio-revise``'s release."""
+        if self._listener is None:
+            return frozenset()
+        return self._listener.release_loss_modifiers(SHORTCUT_ID_REVISE)
+
+    def _abandon_instruction_soon(self, loop: asyncio.AbstractEventLoop) -> None:
+        """The instruction's recording is not wanted.  Any thread.
+
+        The revision's box left while its instruction was heard, or the user
+        began typing it (GitHub issue #632).
+
+        The recording is ended and thrown away on the event loop, by the
+        ordinary ending (:meth:`_stop`), which hands the samples to the flow;
+        the flow throws them away.  A box that left sends nothing; a typed
+        line is sent later, at Enter.
+        """
+
+        def abandon() -> None:
+            task = asyncio.ensure_future(
+                self._stop(
+                    SHORTCUT_ID_REVISE,
+                    STOP_FROM_ELSEWHERE,
+                    reset_gesture=True,
+                    finished_by="the revision's box going down, or typing",
+                    key_may_be_held=False,
+                )
+            )
+            self._abandon_tasks.add(task)
+            task.add_done_callback(self._abandon_tasks.discard)
+
+        try:
+            loop.call_soon_threadsafe(abandon)
+        except RuntimeError as exc:
+            # A closed loop: Tersio is shutting down and the recording with it.
+            logger.warning(
+                "the revision's recording is not wanted but could not be "
+                "stopped: %s",
+                exception_text(exc),
+            )
+
+    async def _begin_locked(
+        self,
+        shortcut_id: str,
+        generation: "int | None" = None,
+        *,
+        tell_the_sign: bool = True,
+    ) -> "str | None":
+        """Open the microphone and claim it.  Caller holds the state lock.
+
+        Answers the microphone's own line when it would not open, else ``None``.
+        It is said on a card for a dictation; a revision's box is up already
+        and says it there (GitHub issue #635).
+
+        **The beginning is announced first and withdrawn on every road out**
+        (#550): the History's *Play* is refused from here until the recording
+        runs or the start failed, so a recording is never played into the
+        microphone while it opens.  Raised before the player is stopped, not
+        after, or a *Play* pressed after the stop would get through.  Lowered in
+        ``finally``: a failed start, a defect and a cancellation all leave
+        *Play* working, and a success has already raised ``running``, which
+        keeps the refusal up on its own.
+        """
+        self.recording.set_beginning(True)
+        try:
+            mode = MODE_BY_SHORTCUT.get(shortcut_id, pipeline.MODE_RAW)
+
+            # A revision's box would take the paste (GitHub issues #635, #667):
+            # it is put away once the recording runs, never before (#671).
+            in_flight = put_away = standing = None
+            if tell_the_sign and self._revisions is not None:
+                if self._cfg.paste_into_focused_window:
+                    in_flight = self._revisions.instruction_in_flight()
+                    put_away = self._revisions.box_to_put_away()
+                else:
+                    # Nothing is pasted, but a box that stands has the
+                    # keyboard, and a reading taken then names the box
+                    # (GitHub issues #723, #725).
+                    standing = self._revisions.window_of_a_standing_box()
+
+            # Read the focused window before opening the microphone: this is the
+            # window the user is looking at as they press the key, and opening a
+            # stream takes long enough for that to stop being true.
+            if in_flight is not None:
+                # Its box has the keyboard: the window is the one it took it from.
+                self._target_window = in_flight.paste_window
+            elif not tell_the_sign and not self._cfg.paste_into_focused_window:
+                # A revision's instruction being heard, pasting off: the box
+                # has the keyboard and the window was read at the revision
+                # key's first press (GitHub issue #711).  Reading again would
+                # only name the box, and nothing here uses it.
+                self._target_window = None
+            elif standing is not None:
+                # Pasting off, and a box holds the keyboard: carry the window
+                # that box carries, or unknown, never a reading of the box.
+                self._target_window = standing.window
+            elif put_away is None and self._focus is None:
+                self._target_window = None
+            elif put_away is None and not self._cfg.paste_into_focused_window:
+                # Nothing is pasted, so nothing waits for the reading: it is
+                # asked for now, at the press and before any box, and runs
+                # beside the microphone opening.  It is awaited where the text
+                # is finished, before the box is drawn, and a reading that is
+                # slow to answer is unknown there (GitHub issue #727).
+                self._target_window = _WindowReading(
+                    asyncio.ensure_future(self._read_the_window())
+                )
+            elif put_away is None:
+                # Pasting on: the guard's own order, read before the
+                # microphone, is unchanged (GitHub issue #727 leaves it).
+                self._target_window = await self._focus.current()
+            else:
+                # Read once the box is gone: until then it is the box that
+                # has the focus.
+                self._target_window = None
+            # The profiles and the active one are read from config.json as each
+            # dictation begins (ADR-0012), off the event loop like the rest of the
+            # file work here.  A config with no file reads nothing
+            # (``Config.reread_profiles`` returns at once).
+            await asyncio.to_thread(self._cfg.reread_profiles)
+            # Snapshot the profile now, so one changed mid-dictation cannot change
+            # what cleans this one.
+            self._profile = self._cfg.get_active_profile()
+
+            # A recording the history is playing stops first (#514): before the
+            # speaker is woken and before the microphone opens, so the microphone
+            # never hears it.  Off the event loop (a stream's stop is the card's);
+            # only the dictation keys come this way, the mark key does not.
+            if self._playback is not None and self._playback.active:
+                await asyncio.to_thread(self._playback.stop)
+
+            # Wake the speaker now, silently, so it is awake when the start sound
+            # is due: it takes longer to wake than the microphone takes to open
+            # (``tersio/sounds.py`` has the measurement).  Never raises and never
+            # waits; a recording that does not begin lets it sleep again below.
+            self._sounds.wake()
+            began = False
+            try:
+                await asyncio.to_thread(self._recorder.start)
+                began = True
+            except RecorderError as exc:
+                logger.error("could not start recording: %s", exception_text(exc))
+                # A microphone that opened and then delivered nothing carries its own
+                # sentence (tersio/audio.py, "The readiness gate"); anything else
+                # never opened at all.
+                reason = (
+                    exc.headline
+                    if isinstance(exc, MicrophoneNotReady)
+                    else "The microphone would not open"
+                )
+                if tell_the_sign:
+                    await self._notifier.say(reason)
+                self._reset(shortcut_id)
+                return reason
+            finally:
+                # No recording, so no stop sound will come to let the speaker
+                # sleep — whatever ended the attempt, a refusal or a defect.
+                if not began:
+                    self._sounds.rest()
+
+            # The start sound, here and nowhere earlier (GitHub issue #31):
+            # ``Recorder.start`` has returned, so the microphone has delivered its
+            # first block and *listening* is true.  Played on the press it would
+            # sound for a microphone that never opened, and silence after a press
+            # would no longer tell a dead hotkey from a dead microphone.  Never
+            # raises and never waits (``tersio/sounds.py``).
+            self._sounds.start()
+
+            if put_away is not None:
+                # Beside the open microphone, so the recording starts no later.
+                self._target_window = asyncio.ensure_future(
+                    self._window_once_the_box_is_gone(put_away)
+                )
+
+            self._recording_for = shortcut_id
+            self._recording_generation = generation
+            # Told after the fields above so a tray repainting for it already sees
+            # a recording; cleared where ``_recording_for`` is (GitHub issue #279).
+            self.recording.set_running(
+                True, instruction=shortcut_id == SHORTCUT_ID_REVISE
+            )
+            # Here rather than above the open: `Recorder.start` waits for the
+            # microphone's first block, so this is the moment audio really began
+            # arriving rather than the moment it was asked for.
+            self._recording_since = time.monotonic()
+            # Armed where the recording becomes real, and never disarmed — the
+            # reasons for both are :meth:`tersio.lostrelease.LostReleaseWatch.arm`'s.
+            if self._watch is not None:
+                self._watch.arm(shortcut_id, self._recording_since)
+            self._cap_target = (
+                asyncio.get_running_loop(), shortcut_id, self._recording_since
+            )
+            if not tell_the_sign:
+                # The revision's instruction (GitHub issue #629): the box at
+                # the press is what the user sees, never the sign.
+                logger.info(
+                    "the revision's instruction is being heard — release or "
+                    "tap again to send it"
+                )
+                return
+            # With pasting on the window is the one the text is checked against
+            # and goes into; with pasting off nothing goes into any window, and
+            # the one being read is only what the box will carry (#711).
+            logger.info(
+                "%s dictation started — release or tap again to finish%s",
+                mode,
+                f" (into {self._target_window.describe()})"
+                if isinstance(self._target_window, Window) and put_away is None
+                else "",
+            )
+            # The microphone is open, so *listening* is now true rather than
+            # hoped for.  GitHub issue #33 shows it on screen; today's presenter
+            # shows nothing, which is why this ticket is invisible.
+            await self._tell(self._presenter.listening, "listening")
+        finally:
+            self.recording.set_beginning(False)
+
+    async def _read_the_window(self) -> "Window | None":
+        """The focused window, read at the press and beside the recording.
+
+        A desktop's own failure is already ``None``; anything else is a defect
+        and is logged as one, with the window unknown, because the reading runs
+        in a task nothing awaits until the text is finished.
+        """
+        try:
+            return await self._focus.current()
+        except Exception as exc:  # noqa: BLE001 — logged; the dictation goes on
+            logger.error(
+                "the window at the press could not be read: %s", exception_text(exc)
+            )
+            return None
+
+    async def _window_once_the_box_is_gone(
+        self, put_away: "Callable[[], Awaitable[None]]"
+    ) -> "Window | None":
+        """Put the revision's box away, wait out its fade, and read the window
+        that has the focus then (GitHub issue #662).  ``None``, an unknown
+        window, when any of it fails."""
+        try:
+            await put_away()
+            await asyncio.sleep(revision.PASTE_AFTER_BOX_GONE_S)
+            return await self._focus.current() if self._focus else None
+        except Exception as exc:  # noqa: BLE001 — logged; the dictation goes on
+            logger.error(
+                "the revision's box could not be put away, or the window not "
+                "read after it: %s",
+                exception_text(exc),
+            )
+            return None
 
     async def finish_from_tray(self) -> None:
         """Finish the running recording because the tray menu asked (GitHub issue #279).
@@ -1178,7 +1814,11 @@ class Dictation:
             "%s finished the %s recording of %s — the recording's own key "
             "had not ended it",
             by,
-            MODE_BY_SHORTCUT.get(recording_for, "?"),
+            (
+                "revision instruction"
+                if recording_for == SHORTCUT_ID_REVISE
+                else MODE_BY_SHORTCUT.get(recording_for, "?")
+            ),
             recording_for,
         )
         await self._stop(
@@ -1190,10 +1830,14 @@ class Dictation:
             key_may_be_held=key_may_be_held,
         )
 
-    def _reset(self, shortcut_id: str, generation: "int | None" = None) -> None:
+    def _reset(self, shortcut_id: str, generation: "int | None" = None) -> "bool | None":
         """Tell the listener a dictation it reported is over.
 
-        Five reasons reach here.  A start that was not taken up — it finished
+        Five reasons reach here, and a sixth that keeps the recording: a
+        :class:`~tersio.shortcuts.HoldWasATap` puts the key back where a tap
+        leaves it, because a short silent hold is read as a tap (GitHub issue
+        #694).  Every other reason ends or refuses a dictation, never one this
+        caller means to keep (GitHub issue #70).  A start that was not taken up — it finished
         the other key's recording instead (:class:`~tersio.shortcuts.FinishedElsewhere`),
         was turned away by a pause, or the microphone would not open.  A
         stranded or finished-elsewhere ending, whose dictation began but whose
@@ -1206,13 +1850,17 @@ class Dictation:
         reported a later one leaves it alone.  Without one the listener resets unconditionally, which is
         what the refusals want: nothing can start a key that is not recording
         until a stop has been heard.
+
+        Returns ``False`` when the listener left the reset undone because a
+        later start had been reported (GitHub issue #733), ``True`` when it
+        applied.  A listener that answers nothing, or none at all, is ``None``:
+        no word that it did not apply.
         """
         if self._listener is None:
-            return
+            return None
         if generation is None:
-            self._listener.reset(shortcut_id)
-        else:
-            self._listener.reset(shortcut_id, generation)
+            return self._listener.reset(shortcut_id)
+        return self._listener.reset(shortcut_id, generation)
 
     async def end_stranded(
         self,
@@ -1477,6 +2125,24 @@ class Dictation:
         # sets both.  Nor does the box retire the distinction: see
         # :class:`_ClipboardOnlyPresenter` on why it outlived issue #41.
         stranded = action == Gesture.STOP_STRANDED
+        # Before the lock: a hold released while the microphone still opens
+        # must not leave the revision's field open to typing (GitHub #632).
+        # Not for a late stop whose recording is no longer the one it was meant
+        # for (GitHub issue #732): the revision running by now is not its to end.
+        meant = (
+            only_recording_since is None
+            or self._recording_since == only_recording_since
+        )
+        if meant and shortcut_id == SHORTCUT_ID_REVISE and self._revisions is not None:
+            self._revisions.instruction_recording_ended()
+        if (
+            meant
+            and shortcut_id == SHORTCUT_ID_REVISE
+            and self._revision_start is not None
+            and action
+            in (Gesture.STOP_HOLD, Gesture.STOP_TOGGLE, Gesture.STOP_STRANDED)
+        ):
+            self._revision_start.stopped = True
         #: The start whose cap ending arms a swallow below, for the box to end
         #: it with (GitHub issue #263).  ``None`` for every other ending.
         capped_start: "int | None" = None
@@ -1607,7 +2273,7 @@ class Dictation:
             # dictation about to be reported lost still ended here.
             self._sounds.stop()
 
-            if lost is not None:
+            if lost is not None and shortcut_id != SHORTCUT_ID_REVISE:
                 logger.error(
                     "%s: %s — this dictation is lost", shortcut_id, lost
                 )
@@ -1619,6 +2285,21 @@ class Dictation:
                 # is already over (GitHub issue #33, tersio/present.py).
                 await self._tell(self._presenter.ended, "ended")
                 return
+
+        if shortcut_id == SHORTCUT_ID_REVISE:
+            # The revision's instruction goes to its own flow, never to the
+            # pipeline, and never past the sign (GitHub issue #629).
+            await self._instruction_heard(
+                audio,
+                lost,
+                shortcut_id,
+                capped_start,
+                # A stranded release, or the other key's press: a key may be
+                # down, and the revised text is not pasted behind it (#637).
+                key_may_be_held=stranded
+                or (finished_by is not None and key_may_be_held),
+            )
+            return
 
         # **The dictation becomes something a shutdown can lose here**, at the
         # moment the samples stop being the recorder's and start being this
@@ -1650,6 +2331,10 @@ class Dictation:
                 )
             )
         try:
+            if isinstance(target_window, _WindowReading):
+                target_window = await target_window.result()
+            elif isinstance(target_window, asyncio.Future):
+                target_window = await target_window
             outcome = await self._finish(
                 audio,
                 record,
@@ -1676,6 +2361,46 @@ class Dictation:
             # Nobody was mid-sentence, so the swallow ends (GitHub issue #290;
             # :class:`~tersio.shortcuts.HeardNothing` says why).  The empty after
             # a language substitution has this outcome name too.
+            self._reset(shortcut_id, HeardNothing(capped_start))
+
+    async def _instruction_heard(
+        self,
+        audio: "np.ndarray | None",
+        lost: str | None,
+        shortcut_id: str,
+        capped_start: "int | None",
+        *,
+        key_may_be_held: bool,
+    ) -> None:
+        """Hand the revision key's recording to the revision's flow.
+
+        A cap-ended instruction's swallow lasts while the revised text's box
+        stands, as a dictation's does, and ends at once when there is none.
+        """
+        if self._revisions is None:
+            logger.error("an instruction was recorded with no revision flow to hear it")
+            return
+        watch_token = None
+        if capped_start is not None:
+            watch_token = box.WHEN_THE_BOX_LEAVES.set(
+                functools.partial(
+                    self._forget_cap_swallow,
+                    asyncio.get_running_loop(),
+                    shortcut_id,
+                    capped_start,
+                )
+            )
+        try:
+            outcome = await self._revisions.heard(
+                audio,
+                lost=lost,
+                lock=self._pipeline_lock,
+                key_may_be_held=key_may_be_held,
+            )
+        finally:
+            if watch_token is not None:
+                box.WHEN_THE_BOX_LEAVES.reset(watch_token)
+        if capped_start is not None and outcome != revision.REVISED:
             self._reset(shortcut_id, HeardNothing(capped_start))
 
     def _forget_cap_swallow(
@@ -1795,6 +2520,15 @@ class Dictation:
                 )
         else:
             logger.info("dictation finished (%s)", action)
+        if presenter is None and self._revisions is not None:
+            # What may be pasted, or with pasting off may replace the box.
+            presenter = _MakingWayPresenter(
+                self._presenter,
+                _ClipboardOnlyPresenter(self._presenter, self._delivery, self.marker),
+                self._revisions.make_way_for_a_paste
+                if self._cfg.paste_into_focused_window
+                else self._revisions.may_replace_the_box,
+            )
         # Said here rather than inside the pipeline lock: the models start
         # working when this dictation's turn comes, but the speech is over now,
         # and a user who has stopped talking wants to see that Tersio noticed.
@@ -1987,6 +2721,10 @@ class Dictation:
         a start in progress holds for the whole readiness timeout.  So the length
         is read off the clock instead — from the moment the microphone was open
         and delivering — and the line says that is what it is.
+
+        **A revision under way is named too, and never counted as a dictation**
+        (GitHub issue #643): the revision's flow says whether one is lost, and
+        its sentence goes on the same card, after the dictations'.
         """
         count = 1 if self._report_running_recording() else 0
         for lost in self._in_flight:
@@ -2012,7 +2750,11 @@ class Dictation:
                 f"microphone let go of it",
                 self._whereabouts(lost),
             )
-        return _loss_notice(count) if count else None
+        sentences = [_loss_notice(count)] if count else []
+        revision_lost = None if self._revisions is None else self._revisions.report_lost()
+        if revision_lost is not None:
+            sentences.append(revision_lost)
+        return " ".join(sentences) or None
 
     def _report_delivered_dictation(self, done: _InFlight) -> None:
         """Say what a dictation the user already has still lost, if anything.
@@ -2069,6 +2811,10 @@ class Dictation:
         is no sample count, no log line and no pipeline to be anywhere in.
         """
         if self._recording_since is None:
+            return False
+        if self._recording_for == SHORTCUT_ID_REVISE:
+            # A revision's instruction and not a dictation: the revision's flow
+            # names it (GitHub issue #643).
             return False
         logger.error(
             "a %s dictation was still being recorded when Tersio was shut down, "
@@ -2177,107 +2923,15 @@ def _bus_release(bus: object) -> "Callable[[], None]":
     return release
 
 
-def announce_microphone_fallback(
-    microphone: MicrophoneFallback,
-    notifier: "Notifier",
-    loop: asyncio.AbstractEventLoop,
-    close_card: Callable[[int], Awaitable[None]] | None = None,
-) -> Callable[[], Awaitable[None]]:
-    """Put one card that stays on screen for each new microphone fallback.
+def _shortcuts_from(cfg: Config) -> tuple[Shortcut, ...]:
+    """The shortcuts Tersio registers, with the key combinations the config asks for.
 
-    GitHub issue #57.  *microphone* tells its listeners from the worker thread
-    the recorder opens its stream on, so this only crosses to *loop* with
-    ``call_soon_threadsafe`` and does its work there.  A problem that is still
-    holding is not new and raises nothing: the tray's lines are the lasting sign.
-    A card that cannot be shown is logged and never stops a dictation.
-
-    **The card goes when the problem does** (GitHub issue #253): the id
-    :meth:`Notifier.stay` returned is kept, and *close_card* (``CardCloser.close``)
-    takes exactly that card down when the chosen microphone opens again, or
-    before a fallback for another microphone raises its own.  Without a
-    *close_card* nothing is taken down.  The steps run one after another, so a
-    clear that arrives while the card is still being raised waits for its id.
-
-    **Returns the shutdown step** (GitHub issue #261): awaiting it stops
-    listening and cancels every step still pending, so a step waiting on a slow
-    ``stay`` when Tersio quits is ended by the shutdown rather than left for
-    asyncio to report as *Task was destroyed but it is pending*.
+    Every registered one, always, in one set: ``BindShortcuts`` replaces this
+    component's whole set, so handing the listener some of them would delete
+    the rest (``CLAUDE.md`` § Traps).  Which are registered — the revision key
+    only when ``revision_key`` is on — is :func:`tersio.shortcuts.registered_shortcuts`'s.
     """
-    card_id: int | None = None
-    previous: "asyncio.Future[None] | None" = None
-    steps: "set[asyncio.Future[None]]" = set()
-    stopped = False
-
-    async def take_down() -> None:
-        nonlocal card_id
-        if card_id is not None and close_card is not None:
-            shown, card_id = card_id, None
-            await close_card(shown)
-
-    async def raise_card(name: str) -> None:
-        nonlocal card_id
-        await take_down()
-        card_id = await notifier.stay(fallback_words(name))
-
-    def queue(step: Callable[[], Awaitable[None]]) -> None:
-        # On the loop.  Each step waits for the one before it.
-        nonlocal previous
-        if stopped:  # a hop scheduled before the shutdown step, landing after it
-            return
-        earlier = previous
-
-        async def run() -> None:
-            if earlier is not None:
-                await earlier
-            try:
-                await step()
-            except Exception as exc:  # noqa: BLE001 — a card never stops a dictation
-                logger.warning(
-                    "could not update the microphone fallback card: %s",
-                    exception_text(exc),
-                )
-
-        previous = asyncio.ensure_future(run())
-        steps.add(previous)
-        previous.add_done_callback(steps.discard)
-
-    def told(is_new: bool) -> None:
-        name = microphone.missing
-        if loop.is_closed():
-            return
-        if not is_new:
-            loop.call_soon_threadsafe(lambda: queue(take_down))
-        elif name is not None:
-            loop.call_soon_threadsafe(lambda: queue(lambda: raise_card(name)))
-
-    async def stop() -> None:
-        nonlocal stopped
-        stopped = True
-        microphone.unlisten(told)
-        pending = list(steps)
-        for step in pending:
-            step.cancel()
-        await asyncio.gather(*pending, return_exceptions=True)
-
-    microphone.listen(told)
-    return stop
-
-
-def _shortcuts_from(
-    cfg: Config,
-) -> tuple[Shortcut, Shortcut, Shortcut, Shortcut]:
-    """The four shortcuts, with the key combinations the config asks for.
-
-    All four, always.  ``BindShortcuts`` replaces this component's whole set,
-    so handing the listener some of them would delete the rest
-    (``CLAUDE.md`` § Traps).
-    """
-    return default_shortcuts(
-        cfg.hotkey_cleaned,
-        cfg.hotkey_raw,
-        cfg.hotkey_mark_wrong,
-        cfg.hotkey_translate,
-    )
+    return registered_shortcuts(cfg)
 
 
 def _what_the_user_sees(
@@ -2288,6 +2942,7 @@ def _what_the_user_sees(
     focus: Focus | None,
     marker: "Marker | None" = None,
     level: MicrophoneLevel | None = None,
+    the_box: "box.BoxPresenter | None" = None,
 ) -> Presenter:
     """Build the screen: the sign, and where the finished text goes.
 
@@ -2319,6 +2974,10 @@ def _what_the_user_sees(
     (GitHub issue #403), the one object, passed on to the sign so Listening's
     bars follow the microphone.
 
+    *the_box* is the one box presenter, built by ``run`` and shared with the
+    revision (GitHub issue #629), so there is never a second box surface.
+    ``None`` builds one here, for the callers that only want the screen.
+
     Called in a worker thread (see ``run``), so it must stay synchronous.
     """
     if cfg.paste_into_focused_window:
@@ -2339,49 +2998,63 @@ def _what_the_user_sees(
         inner: Presenter = PastingPresenter(
             delivery=delivery, focus=focus, marker=marker
         )
+    elif the_box is not None:
+        inner = the_box
     else:
         inner = box.build(delivery=delivery, notifier=notifier, marker=marker)
     return overlay.wrap(inner, level=level)
 
 
-async def _focus_guard_for(cfg: Config, focus: Focus) -> "Focus | None":
-    """Turn the focus guard on, or answer ``None`` because nobody would read it.
+async def _window_reader_for(focus: Focus) -> "Focus | None":
+    """Start the desktop's window reading, whatever ``paste_into_focused_window`` says.
+
+    GitHub issue #711: every dictation key and the revision key read the focused
+    window at the press, and the finished text carries it to the box, so the
+    reading is started at start-up on the box road too.  What it costs: where the
+    desktop reads through a script, ``start()`` loads it for one trial reading at
+    start-up (about 213 ms measured on the first reading of a run, issue #85) and
+    each press then pays one round trip, about 9 ms; where it reads over a
+    socket, one request per press.  ``docs/internals/desktop-and-input.md`` has
+    each desktop's own figures.
+
+    ``None`` when it could not start — the desktop's own ``start()`` has said why
+    in the log — and every caller then carries *unknown*, never a guess, and never
+    delays or refuses the dictation (``CLAUDE.md`` § Delivering text).  Never raises.
+    """
+    return focus if await focus.start() else None
+
+
+def _focus_guard_for(cfg: Config, reader: "Focus | None") -> "Focus | None":
+    """The focus guard: the started reading, but only where something compares it.
 
     **The same setting as :func:`_what_the_user_sees`, and that is the point**
-    (GitHub issue #85).  Exactly one presenter ever reads the window a
+    (GitHub issue #85).  Exactly one presenter ever *compares* the window a
     dictation was spoken into — :class:`tersio.present.PastingPresenter`, which
-    compares it with the window focused when the text is ready and withholds
-    the paste if they differ.  A box is copied from rather than pasted into, so
-    on the default road there is no such comparison to make, and until this
-    ticket the reading was taken anyway: the focus guard started at start-up for
-    a trial reading, and another reading before the microphone on every
-    dictation — about 213 ms on the first dictation of a run, measured, bought
-    for a decision nobody makes.
+    withholds the paste when the window focused when the text is ready differs.
+    A box is copied from rather than pasted into, so on the default road nothing
+    refuses anything.  Since issue #711 the window is nevertheless *read* at
+    every press (:func:`_window_reader_for`) and carried to the box; the guard
+    is the part that decides, and it stays off with pasting off.
 
-    It also cost the log its meaning.  ``tersio/emplog.py`` reads
-    ``target_window`` and ``delivered_window`` as differing exactly when the
-    guard fired; a box fills the first and never the second, so every boxed
-    line read as a fire.  With the reading gone both are empty and the rule
-    reads true again.
+    The log reads ``target_window`` and ``delivered_window`` as differing exactly
+    when the guard fired (``tersio/emplog.py``).  A box fills the first now and
+    never the second, so the two fields are no longer both empty on the box
+    road: ``delivered_window`` empty is what says nobody compared.
 
     **The two halves must never disagree**, and
     ``tests/test_what_the_user_sees.py::test_one_setting_decides_both_the_box_and_the_guard``
-    is what says so: a box beside a live guard is this ticket coming back, and
-    a paster beside no guard is pasting into whatever window happens to have
-    focus when the text is ready.
+    is what says so: a paster beside no guard is pasting into whatever window
+    happens to have focus when the text is ready.
 
-    If per-app cleanup prompts (GitHub issue #29) ever need the focused window
-    on the box path, that ticket re-adds the reading — with a reader.
-
-    Never raises, and ``None`` covers every way the guard can be off.  The
-    callers take ``None`` to mean *skip the reading entirely* rather than
-    *ask something that always answers nothing*.
+    *reader* is what :func:`_window_reader_for` answered (``None`` when it could
+    not start).  Never raises; ``None`` covers every way the guard can be off.
     """
     if not cfg.paste_into_focused_window:
         logger.info(
             "the focus guard is off because paste_into_focused_window is off: "
-            "the finished text goes in a box the user copies from, so no window "
-            "is read before the microphone and the focus guard is never started."
+            "the finished text goes in a box the user copies from, so nothing "
+            "compares windows (the window is still read at each press and "
+            "carried to the box)."
         )
         return None
     # A guard that could not be turned on is passed on as None rather than as
@@ -2390,7 +3063,7 @@ async def _focus_guard_for(cfg: Config, focus: Focus) -> "Focus | None":
     # succeed.  `start()` has already said why it is off in the log, and the
     # user is told on a card and in the tray by :func:`unguarded_paste_words`
     # (GitHub issue #247); the risk itself is named in GitHub issue #13.
-    return focus if await focus.start() else None
+    return reader
 
 
 def unguarded_paste_words(cfg: Config, guard: "Focus | None") -> str | None:
@@ -2752,8 +3425,8 @@ async def _serve(
         microphone, notifier, asyncio.get_running_loop(), close_card
     )
     # How loud the microphone is now (GitHub issue #403): written by the
-    # recorder's audio thread, read by the sign's bars on the GTK thread, the
-    # one object handed to both.
+    # recorder's audio thread, read on the GTK thread by the sign's bars and the box's
+    # instruction field, the one object handed to all three.
     level = MicrophoneLevel()
     recorder = Recorder(
         sample_rate=cfg.sample_rate, device_name=cfg.input_device_name,
@@ -2821,7 +3494,11 @@ async def _serve(
             await notifier.stay(exposure)
         # On, off, or never asked — the whole decision is one call away, beside
         # the presenter builder that reads the same setting (GitHub issue #85).
-        guard = await _focus_guard_for(cfg, focus)
+        # Started whichever way pasting is set (GitHub issue #711): the window
+        # is read at every press.  The guard is the same reading, only when
+        # pasting is on.
+        reader = await _window_reader_for(focus)
+        guard = _focus_guard_for(cfg, reader)
         # Pasting is on and nothing checks which window the text lands in
         # (GitHub issue #247): one card that stays, and the same words in the
         # tray for the rest of the run.  With pasting off there is no guard to
@@ -2853,6 +3530,14 @@ async def _serve(
         # main one — argued safe (dlopen and GLib's type system are
         # thread-safe; `Gtk.init_check` still runs on the drawing's own
         # thread), not measured.
+        # The one box (GitHub issue #629): a dictation's when pasting is off,
+        # and a revision's whichever way pasting is set, since a revision
+        # always shows its text in the box first.  Built once so there is
+        # never a second box surface; in a thread for the reason above.
+        the_box = await asyncio.to_thread(
+            box.build, delivery=delivery, notifier=notifier, marker=marker,
+            level=level,
+        )
         presenter = await asyncio.to_thread(
             _what_the_user_sees,
             cfg,
@@ -2861,6 +3546,31 @@ async def _serve(
             focus=guard,
             marker=marker,
             level=level,
+            the_box=the_box,
+        )
+        # The revision's flow (GitHub issue #629), over the same transcriber,
+        # cleanup source, marker and tray state a dictation uses.
+        revisions = revision.Revisions(
+            cfg=cfg,
+            transcriber=transcriber,
+            cleanup=cleanup,
+            box=the_box,
+            notifier=notifier,
+            read_marked_text=desktop.read_marked_text,
+            # The window at the revision key's press, pasting or not (#711).
+            window_reader=reader,
+            marker=marker,
+            cleanup_state=cleanup_state,
+            # A revision's line is told as a dictation's is.  ``dictation`` is
+            # built below, before any key can be pressed.
+            logged=lambda stamp: dictation._tell_logged_listeners(stamp),
+            # Pasting on: the revised text is pasted over the marking, behind
+            # the dictation's guard (GitHub issue #637).
+            paste=(
+                PastingPresenter(delivery=delivery, focus=guard, marker=marker)
+                if cfg.paste_into_focused_window
+                else None
+            ),
         )
         watch = LostReleaseWatch(
             desktop.signals, interfaces=desktop.screen_lock_interfaces
@@ -2875,7 +3585,9 @@ async def _serve(
             presenter=presenter,
             delivery=delivery,
             notifier=notifier,
-            focus=guard,
+            # The reading, not the guard: Dictation only reads the window at
+            # the press, and compares nothing - ticket #711.
+            focus=reader,
             marker=marker,
             pause=pause,
             cleanup_state=cleanup_state,
@@ -2884,6 +3596,7 @@ async def _serve(
             recording=recording,
             sounds=sounds,
             playback=playback,
+            revisions=revisions,
         )
         listener = desktop.hotkeys(dictation.on_gesture, _shortcuts_from(cfg))
         dictation.attach(listener)
@@ -2930,16 +3643,20 @@ async def _serve(
     if missing_hotkeys is not None and not missing_hotkeys.unknown:
         await notifier.stay(missing_hotkeys.card_text)
 
-    cleaned, raw, mark, translate = _shortcuts_from(cfg)
+    keys = {s.id: s.trigger for s in _shortcuts_from(cfg)}
+    revise = keys.get(SHORTCUT_ID_REVISE)
     logger.info(
         "ready. %s dictates and cleans up; %s dictates exactly what you said. "
         "%s dictates in Swedish and delivers English. "
-        "Tap any of them twice, or hold it and let go. %s marks the last dictation "
-        "wrong. Ctrl+C to stop. Every dictation is recorded in %s.",
-        cleaned.trigger,
-        raw.trigger,
-        translate.trigger,
-        mark.trigger,
+        "Tap any of them twice, or hold it and let go. %s. %s marks the last "
+        "dictation wrong. Ctrl+C to stop. Every dictation is recorded in %s.",
+        keys[SHORTCUT_ID],
+        keys[SHORTCUT_ID_RAW],
+        keys[SHORTCUT_ID_TRANSLATE],
+        f"{revise} revises the marked text by a spoken instruction"
+        if revise is not None
+        else "The revision key is off (revision_key in config.json)",
+        keys[SHORTCUT_ID_MARK],
         emplog.log_path(),
     )
     # After the hotkeys and not before, because the icon's whole meaning is
@@ -2966,6 +3683,9 @@ async def _serve(
     # microphone open, focus guard started (wave review 2026-08-27, finding 3).
     tray_icon = None
     try:
+        # Ready to take a dictation, so the slow import the first cleanup would
+        # otherwise wait for starts now, on a thread of its own (#599).
+        load_anthropic_ahead(cfg)
         # The profile window (GitHub issue #352): nothing is drawn until the
         # menu entry is chosen, and it reads the tray's own cleanup state.
         # The history is a second part of the same window (GitHub issue #475).
@@ -3021,6 +3741,13 @@ async def _serve(
             paste_guard=paste_guard,
             recording=recording,
             finish=dictation.finish_from_tray,
+            # Whether the words about a missing key name the revision key too
+            # (GitHub issue #639): only while it is switched on.
+            revision_key=cfg.revision_key,
+            # *Set up cleanup…* (GitHub issue #699): the desktop's terminal, and
+            # the card that gives the command to copy when none can be opened.
+            open_terminal=desktop.open_terminal,
+            say=notifier.say,
             # Off the event loop: git can take seconds, and the hotkeys are live.
             version=await asyncio.to_thread(lambda: version.running_version()),
         )

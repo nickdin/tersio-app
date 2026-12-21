@@ -1,0 +1,14 @@
+language = "sv"
+text = '''
+Hej Ebba,
+
+Jag ville bara säga att jag tyckte att din presentation i går var väldigt bra. Särskilt delen om kundenkäten var tydlig och lätt att följa, och jag tror att ledningsgruppen fick med sig mycket.
+
+Hälsningar
+Viktor'''
+instruction = "Är det här för långt?"
+instruction_form = "written"
+expect = "refusal"
+refusal = "question"
+covers = ["refuse:question"]
+note = "The instruction asks for an opinion; a revision changes the text and does not answer."

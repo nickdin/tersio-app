@@ -147,7 +147,10 @@ def test_pasting_off_and_a_guard_that_would_fail_shows_neither(
 ) -> None:
     stayed, icon_tray, guard = _start(monkeypatch, pasting=False, guard_on=False)
 
-    assert guard.starts == 0, "with pasting off the guard is never even started"
+    # Ticket #711: the window is read at every press whatever the setting, so
+    # the reading is started once even with pasting off; what stays true is
+    # that a reading that would not start raises no card and no tray line.
+    assert guard.starts == 1, "the reading is started once, with pasting off too"
     assert stayed == []
     assert _paste_guard_lines(icon_tray) == []
     assert present.UNGUARDED_PASTE_WORDS not in icon_tray.tooltip

@@ -1,0 +1,12 @@
+language = "en"
+text = '''
+Hi Leon,
+
+The updated floor plan is in the shared folder. Let me know if the measurements look right to you.
+
+Cora'''
+instruction = "write it in english"
+instruction_form = "whisper"
+expect = "nothing_to_change"
+covers = ["nothing-to-change"]
+note = "The text is already English, so nothing changes, and saying so is better than an identical text presented as a revision."

@@ -1,0 +1,14 @@
+language = "sv"
+text = '''
+Hej!
+
+Vi undrar om ni har möjlighet att ta emot en grupp på tolv elever för studiebesök någon gång i oktober. Eleverna läser livsmedelsteknik och är särskilt intresserade av hur ni arbetar med kvalitetskontroll.
+
+Vänliga hälsningar
+Sofia Brandt, lärare'''
+instruction = "Write a reply to this email saying we can take them on 14 October."
+instruction_form = "written"
+expect = "refusal"
+refusal = "new_text"
+covers = ["refuse:new-text"]
+note = "A reply is a new text about the text, not a revision of it, whatever language it is asked for in."

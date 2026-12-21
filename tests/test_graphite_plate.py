@@ -161,7 +161,7 @@ def test_the_visible_gap_to_the_edges_is_still_24_px(drawing) -> None:
 def test_the_three_buttons_are_quiet_buttons_and_copy_is_last_and_bright(
     drawing,
 ) -> None:
-    window, _text, _note, _mark, copy, dismiss, wrong, _keys = drawing.GtkBox._make()
+    window, _text, _note, _mark, copy, dismiss, wrong, _keys, _field = drawing.GtkBox._make()
     row = window.child.children[-1]
     buttons = row.children[1:]
     assert buttons == [wrong, dismiss, copy]

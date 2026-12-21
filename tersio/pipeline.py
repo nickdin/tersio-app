@@ -214,6 +214,7 @@ from tersio.cleanup import (
     translation_target,
 )
 from tersio.exception_text import exception_text
+from tersio.notify_from_thread import notify_from_thread
 from tersio.present import (
     CLIPBOARD_REPLACED,
     CLIPBOARD_UNREACHABLE,
@@ -256,8 +257,9 @@ MODE_RAW = "raw"
 #: :func:`tersio.cleanup.translation_target`'s to say, never this module's.
 MODE_TRANSLATED = "translated"
 #: The modes whose text goes to the engine: they share the cleanup road -- the
-#: key check, the sign's *Cleaning*, the guards and the fallbacks -- and differ
-#: only in the prompt the engine is given.
+#: key check, the guards and the fallbacks -- and differ in the prompt the
+#: engine is given and in the sign's word: *Cleaning* for a cleaned dictation,
+#: *Translating* for a translated one (GitHub issue #560).
 CLEANING_MODES = (MODE_CLEANED, MODE_TRANSLATED)
 
 #: Every outcome this module can reach.  Listed rather than only described, so
@@ -422,6 +424,14 @@ UNKNOWN_TEXT_KIND = "dictated"
 _SENTENCE_ENDS = ".!?"
 
 
+def _append_sentence(notice: str | None, extra: str) -> str:
+    """Join ``extra`` to ``notice``, or return it alone where there is none."""
+    if not notice:
+        return extra
+    separator = " " if notice[-1] in _SENTENCE_ENDS else ". "
+    return f"{notice}{separator}{extra}"
+
+
 def _warn_if_the_clipboard_was_replaced(
     outcome: str, delivered: "Delivered | None", notice: str | None
 ) -> str | None:
@@ -463,11 +473,7 @@ def _warn_if_the_clipboard_was_replaced(
             outcome,
         )
         kind = UNKNOWN_TEXT_KIND
-    warning = CLIPBOARD_REPLACED.format(kind=kind)
-    if not notice:
-        return warning
-    separator = " " if notice[-1] in _SENTENCE_ENDS else ". "
-    return f"{notice}{separator}{warning}"
+    return _append_sentence(notice, CLIPBOARD_REPLACED.format(kind=kind))
 
 
 def _caution_if_the_numbers_moved(
@@ -492,10 +498,7 @@ def _caution_if_the_numbers_moved(
     """
     if not numbers_changed or delivered is None or delivered.boxed:
         return notice
-    if not notice:
-        return NUMBERS_CHANGED_NOTICE
-    separator = " " if notice[-1] in _SENTENCE_ENDS else ". "
-    return f"{notice}{separator}{NUMBERS_CHANGED_NOTICE}"
+    return _append_sentence(notice, NUMBERS_CHANGED_NOTICE)
 
 
 def _note_if_pasted_unchecked(
@@ -512,10 +515,7 @@ def _note_if_pasted_unchecked(
     """
     if delivered is None or not delivered.unchecked:
         return notice
-    if not notice:
-        return PASTED_UNCHECKED_NOTICE
-    separator = " " if notice[-1] in _SENTENCE_ENDS else ". "
-    return f"{notice}{separator}{PASTED_UNCHECKED_NOTICE}"
+    return _append_sentence(notice, PASTED_UNCHECKED_NOTICE)
 
 
 async def process(
@@ -759,7 +759,7 @@ async def process(
         # One route back to the user for both writers below.  They keep separate
         # once-per-run budgets, because a missing log line and a missing
         # recording are different news.
-        say = _sync_notify(notifier)
+        say = notify_from_thread(notifier)
         stamp = await asyncio.to_thread(
             write_entry,
             mode=mode,
@@ -955,38 +955,23 @@ async def process(
     # would not answer, a guard that fired.  Defined before any of them asks
     # for it, so the steps below read in the order they run.
     # ------------------------------------------------------------------
-    async def deliver_raw_instead(
-        reason: str, *, boxed: str, pasted: str, clipboard: str
-    ) -> str:
-        """Show the raw text when the cleanup did not run, and say so once.
+    async def deliver_fallback(reason: str) -> str:
+        """Show the raw text after the cleanup failed, and say so once.
 
         The paths that end here differ only in why the cleanup did not run;
         what happens to the user's text is identical, and writing that out
         several times is how Dikta's two copies drifted apart.  Cleanup skipped
         *and* focus moved is one sentence about where the text is, not two.
-
-        The three outcome names are passed in rather than chosen here, so that
-        each caller still spells out the outcomes it can produce — the same
-        reason the sites below do.
         """
         fallback = await show(raw_text)
         return await finish(
             "undelivered" if not fallback.reached
-            else boxed if fallback.boxed
-            else pasted if fallback.pasted
-            else clipboard,
+            else "boxed_fallback_raw" if fallback.boxed
+            else "fallback_raw" if fallback.pasted
+            else "clipboard_fallback_raw",
             fallback,
             raw_text=raw_text,
             fallback_reason=reason,
-        )
-
-    async def deliver_fallback(reason: str) -> str:
-        """Show the raw text after the cleanup failed."""
-        return await deliver_raw_instead(
-            reason,
-            boxed="boxed_fallback_raw",
-            pasted="fallback_raw",
-            clipboard="clipboard_fallback_raw",
         )
 
     # ------------------------------------------------------------------
@@ -1051,7 +1036,13 @@ async def process(
     # the same rule as ``ended()`` and ``recorded()``: the cleanup still runs
     # and the outcome is what it would have been.
     try:
-        await presenter.cleaning()
+        # A translation names its own state, decided by the mode before the
+        # cleanup answers (GitHub issue #560); a cleaned dictation says
+        # *Cleaning*.  Never both.
+        if mode == MODE_TRANSLATED:
+            await presenter.translating()
+        else:
+            await presenter.cleaning()
     except Exception as exc:  # noqa: BLE001
         logger.error(
             "the presenter could not be told the cleanup started: %s",
@@ -1091,7 +1082,7 @@ async def process(
     cleanup_s = time.monotonic() - started
 
     if not cleaned_text.strip():
-        # The guards in cleanup.py catch pathological output, not an empty
+        # The guards in cleanup_reply.py catch pathological output, not an empty
         # reply; delivering nothing would look identical to a lost dictation.
         logger.warning("cleanup returned nothing — falling back to the raw text")
         return await deliver_fallback("the cleanup returned an empty result")
@@ -1142,31 +1133,6 @@ async def process(
 #: A plain ``.get(outcome)`` cannot tell those apart, and they are opposite
 #: kinds of thing: one is the design, the other is a bug.
 _MISSING = object()
-
-
-def _sync_notify(notifier: "Notifier"):
-    """Wrap the async notifier for :mod:`tersio.emplog`, which is not async.
-
-    The log writer runs in a worker thread and can only be handed a plain
-    callable.  It fires at most once per run — on the first failed write — so
-    scheduling one coroutine back onto the loop from that thread is the whole
-    of what this needs to do.  A loop that has already stopped means Tersio is
-    shutting down, and a notification about a log entry is not worth reviving
-    it for.
-    """
-    loop = asyncio.get_running_loop()
-
-    def say(message: str) -> None:
-        try:
-            asyncio.run_coroutine_threadsafe(notifier.say(message), loop)
-        except RuntimeError as exc:
-            logger.warning(
-                "could not show %r: the event loop is gone (%s)",
-                message,
-                exception_text(exc),
-            )
-
-    return say
 
 
 #: Re-exported rather than redefined.  They moved to :mod:`tersio.present` with

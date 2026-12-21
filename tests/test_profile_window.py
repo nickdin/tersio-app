@@ -2,7 +2,8 @@
 
 GitHub issue #352, ADR-0012.  Everything the window says is decided in
 :mod:`tersio.profile_window` as plain data, so it is read here without drawing
-anything.  The drawing (``tersio/desktop/profile_window_gtk.py``) is never
+anything.  The drawing (``tersio/desktop/profile_window_gtk.py``, with
+``history_page_gtk.py`` and ``window_widgets_gtk.py`` beside it) is never
 imported: it is read as text, for the few things its text can promise, and the
 rest of it is hand-driven.
 """
@@ -26,6 +27,13 @@ from tersio.profile_window import ProfileWindow, view
 
 ROOT = Path(__file__).resolve().parent.parent
 DRAWING = ROOT / "tersio" / "desktop" / "profile_window_gtk.py"
+#: Every module that draws a part of the window; what the drawing may not use,
+#: none of them may.
+WINDOW_MODULES = (
+    DRAWING,
+    DRAWING.with_name("history_page_gtk.py"),
+    DRAWING.with_name("window_widgets_gtk.py"),
+)
 
 #: Remedy words nothing else in the suite uses, so finding them in the window
 #: means they were carried from the state.
@@ -46,7 +54,15 @@ def _formell() -> Profile:
 
 
 def _config(**changed) -> Config:  # noqa: ANN003
-    cfg = Config(profiles=[default_profile(), _formell()], active_profile="Formell")
+    """The revision key off: these tests are about the three cleanup prompts
+    and the plain cleanup-off line.  With the key on (the default since #640),
+    the fourth prompt and the longer line are
+    ``tests/test_revision_prompt_in_the_window.py``'s."""
+    cfg = Config(
+        profiles=[default_profile(), _formell()],
+        active_profile="Formell",
+        revision_key=False,
+    )
     for name, value in changed.items():
         setattr(cfg, name, value)
     return cfg
@@ -701,16 +717,16 @@ def _names_used(path: Path) -> "set[str]":
 def test_the_window_is_drawn_on_the_one_gtk_thread_and_starts_none() -> None:
     """Only the names the drawing uses; the proof it is drawn on the one GTK thread is
     ``tests/test_profile_window_drawing_stubbed.py``, which runs the drawing."""
-    used = _names_used(DRAWING)
-
-    assert "gtk_thread" in used
-    assert not used & {"Thread", "_GtkThread", "MainLoop", "Application", "threading"}
+    assert "gtk_thread" in _names_used(DRAWING)
+    for module in WINDOW_MODULES:
+        used = _names_used(module)
+        assert not used & {"Thread", "_GtkThread", "MainLoop", "Application", "threading"}, module.name
 
 
 def test_the_window_is_ordinary_and_asks_for_no_keyboard() -> None:
-    used = _names_used(DRAWING)
-
-    assert not used & {"Gtk4LayerShell", "KeyboardMode", "set_keyboard_mode", "EXCLUSIVE"}
+    for module in WINDOW_MODULES:
+        used = _names_used(module)
+        assert not used & {"Gtk4LayerShell", "KeyboardMode", "set_keyboard_mode", "EXCLUSIVE"}, module.name
 
 
 def test_closing_hides_the_window_and_every_show_presents_it() -> None:
@@ -720,7 +736,40 @@ def test_closing_hides_the_window_and_every_show_presents_it() -> None:
 
 
 def test_nothing_in_the_suite_has_imported_the_drawing() -> None:
-    assert "tersio.desktop.profile_window_gtk" not in sys.modules
+    for module in WINDOW_MODULES:
+        assert f"tersio.desktop.{module.stem}" not in sys.modules
+
+
+def _imported(node: ast.AST) -> "list[str]":
+    """The module names an import statement names; none for any other node."""
+    if isinstance(node, ast.Import):
+        return [alias.name for alias in node.names]
+    if isinstance(node, ast.ImportFrom):
+        return [node.module or ""]
+    return []
+
+
+def test_every_window_module_loads_the_layer_shell_before_the_toolkit() -> None:
+    """The layer-shell library has to be in the process before GTK, whichever
+    of the three modules is imported first (#595).  Red if any of them imports
+    ``gi`` above ``tersio.desktop.layershell``, or imports the layer shell only
+    inside a function."""
+    for module in WINDOW_MODULES:
+        tree = ast.parse(module.read_text(encoding="utf-8"))
+        layer_shell = [
+            node.lineno
+            for node in tree.body
+            if "tersio.desktop.layershell" in _imported(node)
+        ]
+        toolkit = [
+            node.lineno
+            for node in ast.walk(tree)
+            if any(name.split(".")[0] == "gi" for name in _imported(node))
+        ]
+
+        assert layer_shell, f"{module.name} does not import the layer shell"
+        assert toolkit, f"{module.name} does not import gi"
+        assert min(layer_shell) < min(toolkit), module.name
 
 
 # ---------------------------------------------------------------------------

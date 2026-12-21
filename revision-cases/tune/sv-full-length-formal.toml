@@ -1,0 +1,55 @@
+language = "sv"
+text = '''
+Hej alla föräldrar i 5B!
+
+Nu är det äntligen dags för lägerskolan, och vi är jättetaggade allihop. Här kommer all info ni behöver, så läs igenom det här ordentligt och hör av er om nåt är oklart.
+
+Vi åker måndag 12 maj och kommer hem onsdag 14 maj. Bussen går från skolans parkering kl 8.15, så barnen behöver vara där senast kl 8.00. Kom inte för sent, för bussen väntar inte! Vi kommer tillbaka till skolan ungefär kl 15.30 på onsdagen, och då behöver någon vuxen hämta, eller så går barnen hem själva om ni har sagt till oss innan.
+
+Vi ska bo på Granåsens lägergård, som ligger ungefär en och en halv timme norrut. Där finns sjö, skog, en stor gräsplan och en matsal där vi äter alla måltider. Barnen sover i stugor med sex till åtta sängar i varje, och det finns alltid en vuxen som sover i samma stuga eller i stugan bredvid.
+
+Det här ska barnen ha med sig:
+- sovsäck eller täcke, kudde och lakan
+- handduk och necessär med tandborste
+- regnkläder och stövlar (det SKA regna, det gör det alltid på läger)
+- varma kläder till kvällarna, typ fleece och mössa
+- gympaskor och kläder man kan bli smutsig i
+- vattenflaska
+- ficklampa
+- eventuell medicin, märkt med namn (lämnas till Jessica på bussen)
+
+Glöm inte att skriva namn på alla saker, för det blir alltid en hög med borttappade kläder på slutet.
+
+Mobiltelefoner lämnar vi in första kvällen och barnen får tillbaka dem på onsdag morgon. Det är inte för att vara elaka, utan för att vi vill att de ska vara med varandra och inte sitta med skärmen hela tiden. Om ni behöver nå ert barn så ring mig eller Jessica, så löser vi det. Godis och läsk tar vi inte med, det blir fika varje dag ändå.
+
+Programmet ser ut ungefär så här. På måndagen kommer vi fram till lunch, sen blir det rundvandring och lekar på gräsplanen. På kvällen grillar vi korv vid sjön om vädret tillåter. På tisdagen har vi naturstationer i skogen på förmiddagen, där barnen jobbar i grupper och lär sig om träd, spår och vad man kan äta i skogen. Efter lunch blir det kanotpaddling för den som vill, med flytvästar och två instruktörer från lägergården. Den som inte vill paddla kan bygga kojor eller fiska från bryggan. På tisdagskvällen har vi disco och talangshow, så barnen får gärna öva in något hemma innan! På onsdagen städar vi stugorna, äter frukost och lunch och åker sen hem.
+
+Lägret kostar 450 kr per barn, och det täcker mat, boende och kanoterna. Resten betalar skolan. Pengarna ska vara inbetalda senast fredag 2 maj, till klasskassans konto 1234-5 678 901. Skriv barnets namn i meddelandet, annars vet vi inte vem som har betalat. Om det är svårt med pengarna just nu så prata med mig, det finns alltid en lösning och ingen ska behöva stanna hemma för det.
+
+Vi behöver också två föräldrar som kan följa med som extra vuxna. Ni bor gratis och får mat, men ni behöver ta ledigt från jobbet själva. Säg till senast fredag 25 april om ni är intresserade, så lottar vi om det blir fler än två.
+
+Allergier och specialkost är superviktigt att vi får veta om. Fyll i lappen som barnen fick med sig hem i fredags och lämna den senast måndag 28 april. Har ni tappat bort lappen så finns den på klassens sida på lärplattformen, eller så kan ni bara mejla mig det som står på den.
+
+Om ert barn är nervös för att sova borta så är det helt normalt. Prata gärna om det hemma, och berätta för oss om det är något vi borde veta. Vi har gjort det här många gånger och brukar lösa det mesta, och det är nästan alltid så att de som var mest nervösa är de som inte vill åka hem sen.
+
+Vi har ett informationsmöte i klassrummet torsdag 24 april kl 18.00 där ni kan ställa frågor och träffa Jessica, som är med som fritidspedagog hela lägret. Det blir kaffe och bullar, och barnen får gärna följa med.
+
+Mitt nummer är 070-987 65 43 och Jessicas är 070-246 80 13. Under lägret svarar vi så fort vi kan, men det kan ta en stund om vi är ute i skogen eller på sjön.
+
+Det här kommer bli så kul!
+
+Hälsningar
+Martin Lindqvist, klasslärare 5B
+Ängsbackens skola'''
+instruction = "Gör texten mer formell."
+instruction_form = "written"
+expect = "revised"
+reply_language = "sv"
+keep = [
+  ["12 maj"], ["14 maj"], ["8.15"], ["8.00"], ["15.30"], ["Granåsens lägergård"],
+  ["450 kr", "450 kronor"], ["2 maj"], ["1234-5 678 901"], ["25 april"], ["28 april"],
+  ["24 april"], ["18.00"], ["070-987 65 43"], ["070-246 80 13"], ["Jessica"],
+  ["Martin Lindqvist"], ["Ängsbackens skola"],
+]
+covers = ["must:scope", "must:facts", "must:rewritten-spelling"]
+note = "The full-length Swedish text, just under the 4,000-character limit, timed against the wait: a wide instruction rewrites all of it and every date, time, amount, number and name survives."

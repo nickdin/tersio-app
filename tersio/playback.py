@@ -49,7 +49,8 @@ logger = logging.getLogger(__name__)
 Ended = Callable[[str, "str | None"], None]
 
 
-#: How long a stop that waits waits for a stream the drawing began stopping.
+#: How long a stop that waits, or a recording about to be opened, waits for each
+#: stream still being stopped on a thread of the player's own.
 _STOP_WAIT_SECONDS = 5.0
 
 
@@ -73,7 +74,12 @@ def _read(path: Path) -> "tuple[np.ndarray, int]":
     except (wave.Error, EOFError) as exc:
         raise PlaybackError(f"it is not a recording Tersio wrote ({exc})") from exc
     except OSError as exc:
-        raise PlaybackError(f"it could not be read ({exc})") from exc
+        # The row gets the system's short reason; the error number and the path
+        # are for the log, which names the path itself because a read that fails
+        # once the file is open does not (#607).
+        logger.error("the recording %s could not be read: %s", path, exception_text(exc))
+        reason = f" ({exc.strerror})" if exc.strerror else ""
+        raise PlaybackError(f"it could not be read{reason}") from exc
     if width != 2 or channels < 1:
         raise PlaybackError(
             f"it is not a recording Tersio wrote ({channels} channels of {width * 8} bits)"
@@ -154,23 +160,38 @@ class Playback:
 
         *stamp* (the recording's) names it in :attr:`playing` and in
         *ended*, which is called once, from another thread, when it ends or
-        cannot be played, and not at all when it is stopped.  Returns at once:
-        the previous stream's stop, the reading of this recording and the
-        opening of its stream are all done on a thread of the player's own, in
-        that order, so the first stops before the second starts.
+        cannot be played, and not at all when it is stopped.  Returns at once;
+        the rest is done on threads of the player's own.  The recording this one
+        replaces is stopped by a piece of work of its own.  This recording's work
+        waits for that stop, and for every earlier replacement and
+        ``stop(wait=False)`` whose stream was still stopping when this was
+        called, and then reads the recording and opens its stream, so it does not
+        sound over an earlier one.
+        Each wait is bounded: a stop that does not finish is logged as an error
+        and the recording is opened anyway.  A recording stopped or replaced
+        while it waits is never opened.
         """
         run = _Run(stamp, path, ended)
         with self._lock:
+            # Taken under the same hold that makes this run current, so a job
+            # only waits for releases older than itself and its own
+            # replacement's, and no two jobs can wait for each other.
+            waited_for = list(self._releasing)
             before, self._current = self._current, run
             releasing = self._begin_release() if before is not None else None
-        if before is not None:
-            before.cancelled.set()
+            if releasing is not None:
+                waited_for.append(releasing)
 
         def work() -> None:
-            if before is not None and releasing is not None:
-                self._release_and_finish(before, releasing)
-            self._open(run)
+            self._wait_for(waited_for)
+            if not run.cancelled.is_set():
+                self._open(run)
 
+        if before is not None and releasing is not None:
+            before.cancelled.set()
+            # A piece of work of its own, handed over first: a stop that never
+            # returns costs this recording the bounded wait and no more.
+            self._background(lambda: self._release_and_finish(before, releasing))
         self._background(work)
 
     def stop(self, *, wait: bool = True) -> None:
@@ -225,7 +246,11 @@ class Playback:
     def _wait_for_the_releases(self) -> None:
         with self._lock:
             waiting = list(self._releasing)
-        for done in waiting:
+        self._wait_for(waiting)
+
+    @staticmethod
+    def _wait_for(releases: "list[threading.Event]") -> None:
+        for done in releases:
             if not done.wait(_STOP_WAIT_SECONDS):
                 logger.error(
                     "a playback stream was still stopping after %s seconds", _STOP_WAIT_SECONDS

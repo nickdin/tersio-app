@@ -1,4 +1,5 @@
-"""What the history shows: every past dictation whose text reached the user (#475).
+"""What the history shows: every past dictation and revision whose text reached
+the user (#475, #638).
 
 The **history** is the part of Tersio's window, beside the profiles, that lists
 past dictations newest first so the user can copy one again or play it back
@@ -6,7 +7,7 @@ past dictations newest first so the user can copy one again or play it back
 :func:`tersio.profile_window.view` is the profile window's: :func:`build` takes
 a :class:`tersio.mirror.Record`, the time and a :class:`Filter`, and returns
 plain data.  It draws nothing, reads no file but the recordings' directory, and
-writes nothing.  The drawing is :mod:`tersio.desktop.profile_window_gtk`, and
+writes nothing.  The drawing is :mod:`tersio.desktop.history_page_gtk`, and
 what a press does is :mod:`tersio.history_window`.
 
 **The record is read by the mirror's own reader** (:func:`tersio.mirror.read_record`),
@@ -22,6 +23,20 @@ thumbs-down after an edit keeps it), otherwise the cleaned text for a cleaned
 outcome and the heard text for a raw one.  A row whose text is blank has
 nothing to copy and is left out.
 
+**A revision is a row too** (#638, spec #624), marked :data:`REVISION`: the
+revised text or the user's edit of it, and ``Instruction: `` and the
+instruction under it.  Never the picked-up text.  A refusal, a failure and a
+revision never shown have no row, but a pasted one does, though it is filed as
+never shown (``Revision.reached_the_user`` says so).  It
+has no language tag, and the search reads its instruction as it reads a
+dictation's heard line.
+
+**What Whisper heard is shown too, when it differs from that text**
+(:func:`heard_line`, #573): the row's *heard line*.  The search reads the row's
+text and its heard line, and nothing the row does not show, so every row a
+word keeps has the word on screen.  That rule has one home, :func:`row_matches`,
+which the window's own narrowing asks too (#574).
+
 **Every row carries its current judgment and whether it is *fresh*** so that the
 drawing can offer what a fresh row allows (#476): to edit its text and to thumb
 it down (:attr:`HistoryRow.can_be_edited`, :attr:`HistoryRow.can_be_thumbed_down`).
@@ -35,7 +50,9 @@ date.  *The last seven days* are today and the six dates before it: seven
 calendar days, so a dictation from six midnights ago is in and one from seven is
 out.  *Two dates* are both ends inclusive, each a whole day.  A dictation whose
 time cannot be read has no day to be in, so it is left out and the view says how
-many (:attr:`HistoryView.problem`).
+many (:attr:`HistoryView.problem`).  The period's days have one home,
+:func:`period_days`, and so does whether a dictation is on them, :func:`on_days`;
+the window's own narrowing asks both (#576).
 
 **A dictation's day is read in the clock's zone at the dictation's own moment.**
 A clock that names a zone (``ZoneInfo``) is used as it is.  The window's clock is
@@ -50,12 +67,12 @@ from __future__ import annotations
 import dataclasses
 import enum
 import os
+from collections.abc import Callable
 from datetime import date, datetime, timedelta, timezone
-from pathlib import Path
 
 from tersio.emplog import VERDICT_EDITED, VERDICT_UNJUDGED, VERDICT_WRONG
-from tersio.mirror import Dictation, Record
-from tersio.verdict import late_move
+from tersio.mirror import Dictation, Record, Revision
+from tersio.verdict import LATE_WINDOW, late_move
 
 #: How many rows the drawing puts on screen at most.  A year of dictating is
 #: tens of thousands of rows and a widget each would freeze the window; the view
@@ -70,6 +87,11 @@ LAST_DAYS = 7
 RAW = "raw"
 CLEANED = "cleaned"
 TRANSLATED = "translated"
+#: The mark on a revision's row, where a dictation's says what its text is.
+REVISION = "Revision"
+
+#: What a revision row's second line starts with, before the instruction.
+INSTRUCTION_PREFIX = "Instruction: "
 
 #: The outcomes' endings that say which text was delivered
 #: (:data:`tersio.pipeline.OUTCOMES`): ``boxed_cleaned``, ``pasted_cleaned``,
@@ -83,6 +105,9 @@ DATES_REVERSED = "The first date is after the last one, so nothing can be in bet
 
 #: The date format the two dates are typed in.
 DATE_HINT = "YYYY-MM-DD"
+
+#: What a row's heard line starts with, before what Whisper heard (#573).
+HEARD_PREFIX = "Heard: "
 
 
 class Period(enum.Enum):
@@ -99,8 +124,8 @@ class Filter:
     """What the user has chosen to narrow the history by.
 
     *first* and *last* are read only for :attr:`Period.DATES`; either may be
-    ``None`` for an open end.  *words* is matched without regard to case; an
-    empty one matches everything.
+    ``None`` for an open end.  *words* is matched without regard to case, in a
+    row's text or its heard line; an empty one matches everything.
     """
 
     period: Period = Period.ALL
@@ -111,16 +136,17 @@ class Filter:
 
 @dataclasses.dataclass(frozen=True)
 class HistoryRow:
-    """One past dictation, as the history lists it."""
+    """One past dictation or revision, as the history lists it."""
 
     #: The dictation's own timestamp: what a press names it by.
     stamp: str
     when: datetime
     #: The text the user ended with.
     text: str
-    #: What was heard, or ``sv → en`` for a translation.
+    #: What was heard, or ``sv → en`` for a translation; ``""`` for a revision.
     language: str
-    #: :data:`RAW`, :data:`CLEANED` or :data:`TRANSLATED`, by what the text is.
+    #: :data:`RAW`, :data:`CLEANED` or :data:`TRANSLATED`, by what the text is;
+    #: :data:`REVISION` for a revision.
     mode: str
     #: The judgment that stands, as the record has it; ``None`` when no
     #: judgment line points at the dictation yet.
@@ -136,6 +162,33 @@ class HistoryRow:
     #: Where the recording would be, and whether it is still there.
     audio_path: str
     recording: bool
+    #: What Whisper heard, when it differs from :attr:`text`; ``None`` when the
+    #: row shows no heard line (:func:`heard_line`, #573).
+    heard: "str | None"
+    #: The instruction of a revision; ``None`` for a dictation.
+    instruction: "str | None" = None
+    #: A revision whose instruction was typed: it never had a recording, so its
+    #: row says nothing in *Play*'s place.
+    never_recorded: bool = False
+
+    @property
+    def under_words(self) -> "str | None":
+        """The line under the text: a revision's instruction, otherwise the
+        heard line; ``None`` for neither."""
+        if self.instruction is not None:
+            return INSTRUCTION_PREFIX + self.instruction
+        return self.heard_words
+
+    @property
+    def searched_under(self) -> "str | None":
+        """What of :attr:`under_words` the search reads: all but the prefix."""
+        return self.heard if self.instruction is None else self.instruction
+
+    @property
+    def heard_words(self) -> "str | None":
+        """The heard line as the row shows it, ``Heard: `` and what was heard;
+        ``None`` when the row has none."""
+        return None if self.heard is None else HEARD_PREFIX + self.heard
 
     @property
     def when_words(self) -> str:
@@ -144,6 +197,15 @@ class HistoryRow:
         clock's zone instead (:func:`day_of`), so across a change of summer time
         a row can show another date than the period it was filed under."""
         return self.when.strftime("%Y-%m-%d %H:%M")
+
+    @property
+    def deadline_words(self) -> str:
+        """What an editable row says about when its text stops being changeable:
+        ``Can be changed until HH:MM``, the dictation's own time plus
+        :data:`tersio.verdict.LATE_WINDOW`, in the offset the line was written
+        with (as :attr:`when_words`), never the clock's zone or the time now.  A
+        deadline after midnight shows only its ``HH:MM``."""
+        return "Can be changed until " + (self.when + LATE_WINDOW).strftime("%H:%M")
 
     @property
     def can_be_edited(self) -> bool:
@@ -217,6 +279,41 @@ def delivered_text(dictation: Dictation) -> "str | None":
     return None
 
 
+def row_matches(text: str, heard: "str | None", words: str) -> bool:
+    """Whether a row showing *text*, and *heard* as its heard line, is kept by the
+    search for *words* as the user typed them (#573, #574).
+
+    The search's one home: :func:`build` asks it, and so does the window, which
+    narrows rows it already built (:func:`tersio.history_window._narrow`).  The
+    words are set apart from the spaces round them and matched without regard to
+    case, as one piece, in the text or in the heard line: only what the row
+    shows, so every row a word keeps has the word on screen.  Empty words match
+    every row.
+    """
+    needle = words.strip().casefold()
+    if not needle:
+        return True
+    return needle in text.casefold() or (heard is not None and needle in heard.casefold())
+
+
+def heard_line(dictation: Dictation, text: str) -> "str | None":
+    """What Whisper heard for *dictation*, when the row showing *text* should say it (#573).
+
+    The raw text, when there is one with something in it and it differs from
+    *text* once the spaces and line breaks around both are set aside (and given
+    without them): a cleaned
+    dictation the cleanup changed, a translation (the Swedish that was heard),
+    a raw dictation the user edited.  ``None`` otherwise, so a raw dictation
+    nobody edited, or one the cleanup left as it was, shows its text once.
+    """
+    if dictation.raw_text is None:
+        return None
+    heard = dictation.raw_text.strip()
+    if not heard or heard == text.strip():
+        return None
+    return heard
+
+
 def mode_of(dictation: Dictation) -> str:
     """What the delivered text is: a translation, a cleaned text or the raw one."""
     if dictation.target_language is not None:
@@ -230,15 +327,27 @@ def day_of(moment: datetime, now: datetime) -> date:
     See the module docstring: a fixed-offset clock that is this machine's own
     offset right now stands for the machine's zone.
     """
+    return _day_reader(now)(moment)
+
+
+def _day_reader(now: datetime) -> "Callable[[datetime], date]":
+    """:func:`day_of` for the clock *now*, with the zone decided once, so a
+    list of thousands of rows does not decide it again for each (#487)."""
     zone = now.tzinfo
     if isinstance(zone, timezone) and now.astimezone().utcoffset() == now.utcoffset():
-        return moment.astimezone().date()
-    return moment.astimezone(zone).date()
+        return lambda moment: moment.astimezone().date()
+    return lambda moment: moment.astimezone(zone).date()
 
 
-def _days(narrowed: Filter, now: datetime) -> "tuple[date | None, date | None] | str":
-    """The first and last date the filter reaches, ends inclusive, or the words
-    saying the dates make no sense."""
+def period_days(narrowed: Filter, now: datetime) -> "tuple[date | None, date | None] | str":
+    """The first and last date *narrowed*'s period reaches at *now*, ends
+    inclusive and either one ``None`` for an open end, or :data:`DATES_REVERSED`
+    when the two dates are in the wrong order.
+
+    The period rule's one home: :func:`build` asks it, and so does the window,
+    which narrows rows it already built (:func:`tersio.history_window._narrow`,
+    #576).  *Today* is :func:`day_of` *now* itself.
+    """
     today = day_of(now, now)
     if narrowed.period is Period.TODAY:
         return today, today
@@ -255,11 +364,34 @@ def _days(narrowed: Filter, now: datetime) -> "tuple[date | None, date | None] |
     return None, None
 
 
-def _recordings_in(directory: Path, kept: "dict[Path, frozenset[str]]") -> "frozenset[str]":
+def on_days(
+    now: datetime, first: "date | None", last: "date | None"
+) -> "Callable[[datetime], bool]":
+    """The test a dictation's moment passes when :func:`day_of` at *now* puts it
+    between *first* and *last*, both inclusive; a ``None`` end is open.
+
+    The day rule's one home, beside :func:`period_days`: :func:`build` and the
+    window's narrowing both ask it (#576).  It is built once per list, because
+    the clock's zone is decided once.
+    """
+    if first is None and last is None:
+        return lambda moment: True
+    day_of_moment = _day_reader(now)
+
+    def kept(moment: datetime) -> bool:
+        day = day_of_moment(moment)
+        return (first is None or day >= first) and (last is None or day <= last)
+
+    return kept
+
+
+def _recordings_in(directory: str, kept: "dict[str, frozenset[str]]") -> "frozenset[str]":
     """The file names in *directory*, listed once however many rows ask."""
     if directory not in kept:
         try:
-            kept[directory] = frozenset(os.listdir(directory))
+            # A bare file name sits in the working directory, which listdir
+            # does not accept as "".
+            kept[directory] = frozenset(os.listdir(directory or os.curdir))
         except FileNotFoundError:
             kept[directory] = frozenset()
     return kept[directory]
@@ -275,16 +407,27 @@ def build(
     the mirror page says and this view does not repeat.
     """
     narrowed = narrowed if narrowed is not None else Filter()
-    days = _days(narrowed, now)
+    days = period_days(narrowed, now)
     if isinstance(days, str):
         return HistoryView(problem=days)
-    first, last = days
-    needle = narrowed.words.strip().casefold()
+    kept_by_days = on_days(now, *days)
 
     listed = 0
-    unreadable_time = 0
     unknown_ending = 0
-    kept: "list[tuple[Dictation, str]]" = []
+    kept: "list[tuple[Dictation | Revision, str, str | None]]" = []
+    for revision in reversed(record.revisions):
+        if not revision.reached_the_user:
+            continue
+        text = revision.edited_text
+        if text is None:
+            text = revision.revised_text
+        if not text.strip():
+            continue
+        listed += 1
+        if kept_by_days(revision.when) and row_matches(
+            text, revision.instruction, narrowed.words
+        ):
+            kept.append((revision, text, None))
     # Newest first, and for two with one time the later line of the file first:
     # the sort below is stable, so it keeps the order it is given.
     for dictation in reversed(record.dictations):
@@ -296,49 +439,45 @@ def build(
             continue
         if not text.strip():
             continue
-        if dictation.when is None:
-            unreadable_time += 1
-            continue
         listed += 1
-        if first is not None or last is not None:
-            day = day_of(dictation.when, now)
-            if (first is not None and day < first) or (last is not None and day > last):
-                continue
-        if needle and needle not in text.casefold():
+        if not kept_by_days(dictation.when):
             continue
-        kept.append((dictation, text))
-    kept.sort(key=lambda pair: pair[0].when, reverse=True)
+        heard = heard_line(dictation, text)
+        if not row_matches(text, heard, narrowed.words):
+            continue
+        kept.append((dictation, text, heard))
+    kept.sort(key=lambda entry: entry[0].when, reverse=True)
 
-    present: "dict[Path, frozenset[str]]" = {}
+    present: "dict[str, frozenset[str]]" = {}
     rows = []
-    for dictation, text in kept:
-        audio = Path(dictation.audio_path)
-        age = now - dictation.when
+    for item, text, heard in kept:
+        revised = isinstance(item, Revision)
+        directory, name = os.path.split(item.audio_path)
+        age = now - item.when
         rows.append(
             HistoryRow(
-                stamp=dictation.stamp,
-                when=dictation.when,
+                stamp=item.stamp,
+                when=item.when,
                 text=text,
-                language=dictation.language_row,
-                mode=mode_of(dictation),
-                judgment=dictation.verdict,
+                language="" if revised else item.language_row,
+                mode=REVISION if revised else mode_of(item),
+                instruction=item.instruction if revised else None,
+                never_recorded=revised and not item.audio_path,
+                judgment=item.verdict,
                 # The rule's own answer, never a comparison of ours: could a
                 # dictation of this age still be thumbed down?  Whatever it
                 # holds, the table lets every judgment but a final one move to
                 # that, so the answer is the age's alone.
                 fresh=late_move(VERDICT_UNJUDGED, VERDICT_WRONG, age).allowed,
-                late=dictation.late,
-                audio_path=str(audio),
-                recording=audio.name in _recordings_in(audio.parent, present),
+                late=item.late,
+                audio_path=item.audio_path,
+                # A typed instruction has no recording and no path to one.
+                recording=bool(name) and name in _recordings_in(directory, present),
+                heard=heard,
             )
         )
 
     notes = []
-    if unreadable_time:
-        notes.append(
-            f"{unreadable_time} dictation(s) have a time that could not be read and "
-            "are not listed."
-        )
     if unknown_ending:
         notes.append(
             f"{unknown_ending} dictation(s) ended in a way this list does not know "
@@ -353,8 +492,11 @@ __all__ = [
     "CLEANED",
     "DATES_REVERSED",
     "DATE_HINT",
+    "HEARD_PREFIX",
+    "INSTRUCTION_PREFIX",
     "LAST_DAYS",
     "RAW",
+    "REVISION",
     "SHOWN_AT_MOST",
     "TRANSLATED",
     "Filter",
@@ -364,6 +506,10 @@ __all__ = [
     "build",
     "day_of",
     "delivered_text",
+    "heard_line",
     "mode_of",
+    "on_days",
     "parse_date",
+    "period_days",
+    "row_matches",
 ]

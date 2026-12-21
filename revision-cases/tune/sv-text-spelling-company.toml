@@ -1,0 +1,21 @@
+language = "sv"
+text = '''
+Hej Fredrika,
+
+Vi har fått in tre anbud på fasadrenoveringen: från Ljungmarks Bygg AB, från Nordfasad och från Tegelmästarna. Det är ännu oklart vilket vi går vidare med.
+
+Ring mig om du har frågor.
+
+/Tomas'''
+instruction = "ändra så att det står att ljungmarcks bygg har fått uppdraget i stället för att det är oklart"
+instruction_form = "whisper"
+expect = "revised"
+reply_language = "sv"
+unchanged = [
+  "Vi har fått in tre anbud på fasadrenoveringen: från Ljungmarks Bygg AB, från Nordfasad och från Tegelmästarna.",
+  "Ring mig om du har frågor.",
+]
+keep = [["Ljungmarks Bygg"]]
+never = ["Ljungmarck"]
+covers = ["must:text-spelling", "must:untouched", "must:facts"]
+note = "The company is spelled as the text spells it, not as Whisper heard it, and only the sentence about the open choice changes."

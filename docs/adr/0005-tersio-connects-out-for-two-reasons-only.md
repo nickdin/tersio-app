@@ -1,6 +1,6 @@
 # ADR-0005 — Tersio connects out for two reasons only
 
-- **Status:** accepted; amended 2026-11-30 (see *Amendment* at the end)
+- **Status:** accepted; amended 2026-11-30 and 2026-12-14 (see the two *Amendments* at the end).
 - **Date:** 2026-09-18
 - **Decided under:** the wayfinder map #116, ticket *What leaves the machine, and what the privacy promise says* (#120). Generalises the rule already in `tersio/cleanup.py` that OpenRouter is opt-in and never a fallback.
 
@@ -12,7 +12,7 @@ What actually leaves today, read from the code on 2026-09-18: the Whisper model,
 
 ## The decision
 
-**Tersio connects out for two reasons only: to fetch a Whisper model once, announced, and to clean a dictation the user asked to have cleaned, to the one service they configured. The recipient never changes without the user changing it. No telemetry, no update check, no fallback to a second service.** Any new outbound connection is a change to the spec, decided in writing, not a line in a commit. *(Amended 2026-11-30, #357: with the own-server engine, a third reason — the check that the server answers. See* Amendment *at the end.)*
+**Tersio connects out for two reasons only: to fetch a Whisper model once, announced, and to clean a dictation the user asked to have cleaned, to the one service they configured. The recipient never changes without the user changing it. No telemetry, no update check, no fallback to a second service.** Any new outbound connection is a change to the spec, decided in writing, not a line in a commit. *(Amended 2026-11-30, #357: with the own-server engine, a third reason — the check that the server answers. Amended 2026-12-14, #640: a fourth reason, the revision. See the* Amendments *at the end.)*
 
 The **boundary** — the line between what stays and what leaves — is drawn by the user's two choices: which key they press, and which cleanup engine they set up. Tersio tells the truth about the line; it does not promise which side the user is on. The raw key is the one road that never touches the network, and the README names it as such. A local cleanup engine is one option beside the cloud ones once one has measured numbers (*Which cleanup engine, and whose key* (#122)); the promise does not wait for it, and the README names the recipients rather than saying "where you choose" in the abstract.
 
@@ -40,3 +40,11 @@ Decided by Nicklas on ticket #357, after the pre-publication review in #329 foun
 **Why it stays:** the tray then shows, before anyone dictates, whether the own server is reachable. The alternative weighed was to ask the server only when a cleaned dictation needs it; the tray would then know nothing in advance.
 
 **What this changes above:** the Consequences line "a model download is the one connection made without a key press" no longer holds alone. With the own-server engine, the check is made without a key press too. On the Anthropic and OpenRouter engines nothing changes: the same moments send nothing, and only look for the key (`ANTHROPIC_API_KEY`, a key already found, or the secret store). The README's *Cleaning* section names the check, and `tests/test_readme_front_door.py` pins that sentence.
+
+## Amendment, 2026-12-14: a fourth reason, the revision
+
+Decided in [ADR-0015](0015-a-revision-sends-the-marked-text-to-the-one-engine-a-fourth-reason-to-connect-out.md) on 2026-12-08, and added here when the revision was released (#640).
+
+**Tersio connects out for a fourth reason: to revise a text the user marked and asked Tersio to change.** The marked text is sent as it is, whoever wrote it, with the words of the instruction and Tersio's revision prompt, to the one engine the user configured for cleanup. The voice stays. The press of the revision key is the consent, Tersio reads the marked text only at that press, and nothing is sent until the instruction is finished. Tersio does not look through the text for anything sensitive. Why, and what was rejected: ADR-0015.
+
+**What this changes above:** the recipient is still the one engine, so "the recipient never changes without the user changing it" holds unchanged. The raw key is still the one road that never touches the network; a revision has no such road. The README's *Cleaning* section names the fourth reason, and `tests/test_readme_front_door.py` pins that sentence.

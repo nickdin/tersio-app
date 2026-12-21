@@ -303,6 +303,27 @@ class Sandbox:
         """A machine with no package manager Tersio knows."""
         (self.fake_bin / "dpkg-query").unlink()
 
+    def package_road(self) -> dict[str, str]:
+        """The environment the package's ``tersio install`` gives the script (#559).
+
+        Pass it to :meth:`run` as overrides.  It makes a sealed environment whose
+        ``python`` is the fake one, and a ``tersio`` command the script can find
+        executable, so the run reaches the entry step on the package road the
+        way it does after ``tersio install``.
+        """
+        sealed = self.root / "sealed"
+        (sealed / "bin").mkdir(parents=True)
+        for name in ("python", "pip"):
+            shutil.copy(self.templates / name, sealed / "bin" / name)
+            (sealed / "bin" / name).chmod(0o755)
+        command = self.root / "package" / "bin" / "tersio"
+        executable(command, '#!/usr/bin/env bash\necho "tersio $*" >> "$FAKE_LOG"\nexit 0\n')
+        return {
+            "TERSIO_SEALED_ENVIRONMENT": str(sealed),
+            "TERSIO_COMMAND": str(command),
+            "TERSIO_REBUILD_COMMAND": "reinstall tersio",
+        }
+
     # Where things land -----------------------------------------------------
 
     @property

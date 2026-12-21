@@ -191,6 +191,11 @@ class FakePresenter:
         # ``tests/test_cleaning_sign.py`` records it (GitHub issue #293).
         return None
 
+    async def translating(self) -> None:
+        # Not added to ``states`` either: ``tests/test_translating_sign.py``
+        # records it (GitHub issue #560).
+        return None
+
     async def present(self, dictation: FinishedDictation) -> Delivered:
         if self._error is not None:
             raise self._error
@@ -244,9 +249,25 @@ class FakeFocus:
         self._window = window
         self.readings = 0
 
+    async def start(self) -> bool:
+        return True
+
+    async def close(self) -> None:
+        return None
+
     async def current(self) -> Window | None:
         self.readings += 1
         return self._window
+
+    async def bring_forward(self, window):  # noqa: ANN001, ANN202
+        from tersio.desktop import front
+
+        return front.done() if window else front.nothing_to_do()
+
+    async def wait_for_focus(self, window, timeout=1.0):  # noqa: ANN001, ANN202
+        from tersio.desktop import front
+
+        return await front.wait_until_focused(self.current, window, timeout=timeout)
 
 
 #: The real writer's signature, so the fake below fills in the same defaults —
@@ -1394,7 +1415,7 @@ class FakeDrawing:
         self.shown: list[tuple[str, str, str | None]] = []
         self.hides = 0
 
-    def show(self, text: str, note: str, buttons, *, mark: str | None = None):  # noqa: ANN001, ANN201
+    def show(self, text: str, note: str, buttons, *, mark: str | None = None, layout=None):  # noqa: ANN001, ANN201
         self.shown.append((text, note, mark))
         if self._show_error is not None:
             raise self._show_error

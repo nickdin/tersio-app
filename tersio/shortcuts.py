@@ -1,4 +1,4 @@
-"""Tersio's four shortcuts, and the tap-versus-hold gesture three of them carry.
+"""Tersio's five shortcuts, and the tap-versus-hold gesture four of them carry.
 
 Nothing here talks to a desktop.  Which desktop delivers the key presses, and
 how, is :mod:`tersio.desktop`'s business; this module is what a press *means*
@@ -29,7 +29,10 @@ from __future__ import annotations
 
 import logging
 from contextvars import ContextVar
-from typing import NamedTuple
+from typing import TYPE_CHECKING, NamedTuple
+
+if TYPE_CHECKING:
+    from tersio.config import Config
 
 logger = logging.getLogger(__name__)
 
@@ -57,6 +60,13 @@ SHORTCUT_ID_MARK = "tersio-mark-wrong"
 #: English delivered).  **Chosen once and never renamed**, for the reason the
 #: first id above gives.
 SHORTCUT_ID_TRANSLATE = "tersio-translate"
+
+#: The revision key's shortcut id (GitHub issue #629, spec #624).  Held or
+#: tapped like a dictation key, but **not a dictation key**: it starts a
+#: revision of the marked text, and the instruction it records is never a
+#: dictation.  :data:`tersio.daemon.MODE_BY_SHORTCUT` leaves it out by name.
+#: **Chosen once and never renamed**, for the reason the first id above gives.
+SHORTCUT_ID_REVISE = "tersio-revise"
 
 #: The key combinations asked for the first time each shortcut is registered.
 #:
@@ -86,6 +96,10 @@ DEFAULT_TRIGGER_MARK = "CTRL+ALT+B"
 #: first on some desktops (``docs/internals/desktop-and-input.md``); tapping always
 #: works.
 DEFAULT_TRIGGER_TRANSLATE = "CTRL+ALT+D"
+#: The revision key's first-registration wish (spec #624 § The key and the
+#: gesture).  **Unmeasured** on both desktops, as ``CTRL+ALT+D`` was; the real
+#: key is Nicklas's to choose on the laptop.
+DEFAULT_TRIGGER_REVISE = "CTRL+ALT+R"
 
 #: What a shortcut that cannot be held reports when it is pressed.
 #:
@@ -98,6 +112,33 @@ PRESS = "press"
 #: Held at least this long, the release ends the dictation; released sooner, the
 #: dictation stays running until the next tap.
 HOLD_THRESHOLD_S = 0.3
+
+#: A hold of a dictating key let go before this many seconds **and with no speech
+#: in the audio so far** is read as a tap, not as the end of a dictation: the
+#: recording runs on, the sign or the box stays on listening, and the key's next
+#: press ends it, as after any tap (GitHub issue #694).
+#:
+#: **Decided by Nicklas on 2026-12-14, Option A: 1.0 s, checked on the audio
+#: recorded so far, before anything on screen or in sound changes.**  Letting go
+#: of Super before E is a normal way to tap Super+E, and it takes longer than
+#: :data:`HOLD_THRESHOLD_S`: on the laptop the release came 0.37 s and 0.81 s
+#: after the press (journal, 2026-12-14 07:59:40 and 08:01:24).  Each was a hold,
+#: the voice-activity filter removed all of it, and the box said *No instruction
+#: heard* for a press meant as a tap.  A real hold-to-talk always carries
+#: speech, so it is not touched by this.  :data:`HOLD_THRESHOLD_S` itself does
+#: not change, because moving it would change every key.
+#:
+#: A hold of this length or longer is never checked and ends as it always did.
+SILENT_HOLD_LIMIT_S = 1.0
+
+#: How long the key was held, in seconds, as the handler task for a
+#: :data:`Gesture.STOP_HOLD` sees it, and ``None`` for every other action.  A
+#: context variable for the reason :data:`START_GENERATION` is one: the number is
+#: read in the step that changed the gesture, and every handler keeps the
+#: two-argument shape ``(shortcut id, action)`` (GitHub issue #694).
+HOLD_SECONDS: ContextVar["float | None"] = ContextVar(
+    "tersio_hold_seconds", default=None
+)
 
 #: A key marked as held, with no press of any kind arriving for this long, has
 #: had its release lost somewhere — a screen lock, a suspend, a portal restart
@@ -223,6 +264,20 @@ class FinishedElsewhere(int):
     """
 
 
+class HoldWasATap(int):
+    """A start's generation, saying that the hold which ended it was really a tap.
+
+    GitHub issue #694.  The key was let go after :data:`HOLD_THRESHOLD_S`, so the
+    machine reported :data:`Gesture.STOP_HOLD` and went idle; the daemon then
+    found no speech in the audio so far and under :data:`SILENT_HOLD_LIMIT_S`
+    seconds of it, and takes the hold back.  The machine is then exactly where a
+    tap leaves it: the dictation still running, the key up, the next press the
+    one that ends it.  Like the other generation types it *is* the number
+    :meth:`Gesture.reset` compares to its own count, so a start reported since
+    makes the undo do nothing (GitHub issues #206, #209).
+    """
+
+
 class Gesture:
     """The tap-versus-hold state machine, with no D-Bus in it.
 
@@ -287,11 +342,26 @@ class Gesture:
         self._press_started = False    # this press began the running dictation
         self._swallow_next_press = False  # the next press stops a dictation the cap ended
         self._swallow_ends_at_release = False  # ... unless the key's release arrives first
+        self._last_hold_s: "float | None" = None  # how long the last STOP_HOLD's key was down
+
+    @property
+    def last_hold_s(self) -> "float | None":
+        """How long the key was down when :data:`STOP_HOLD` was last returned.
+
+        What the listener hands the daemon with that action, so it can tell a
+        hold that is nearly a tap from one that is not (GitHub issue #694).
+        """
+        return self._last_hold_s
 
     @property
     def active(self) -> bool:
         """Whether a dictation is currently running."""
         return self._active
+
+    @property
+    def held(self) -> bool:
+        """Whether the key is down right now, as far as the desktop has said."""
+        return self._down
 
     @property
     def generation(self) -> int:
@@ -302,7 +372,7 @@ class Gesture:
         """
         return self._starts
 
-    def reset(self, generation: int | None = None) -> None:
+    def reset(self, generation: int | None = None) -> bool:
         """Forget that a dictation is running, without forgetting the key.
 
         Three callers, for three reasons.  A press that *would* have started a
@@ -314,8 +384,14 @@ class Gesture:
         dictation and the next press would be spent clearing it.  And a
         recording finished from elsewhere (:class:`FinishedElsewhere`, below):
         the other key's press, which started nothing, and the key whose
-        recording it was.  Never called for a key the caller is recording *for*
-        and means to keep (GitHub issue #70).
+        recording it was.  Never called to end a recording the caller means to
+        keep (GitHub issue #70), with one exception that keeps it by design: a
+        :class:`HoldWasATap` takes a hold back, so the recording goes on and the
+        key's next press ends it (GitHub issue #694).
+
+        **Returns whether the reset applied**: ``False`` when it names a start
+        and a later one has been reported (GitHub issue #733), so the caller can
+        tell a hold that was not taken back from one that was.
 
         *generation* is :attr:`generation` as it stood when the start being
         reset was reported.  **A reset that names one does nothing if a later
@@ -378,11 +454,20 @@ class Gesture:
         starts a dictation.
         """
         if generation is not None and generation != self._starts:
-            return
+            return False
         if isinstance(generation, (BoxLeft, HeardNothing)):
             self._swallow_next_press = False
             self._swallow_ends_at_release = False
-            return
+            return True
+        if isinstance(generation, HoldWasATap):
+            # The hold that ended this dictation was a tap (GitHub issue #694):
+            # put the machine back where a tap leaves it.  Only if the hold did
+            # end it (``_active`` False) and the key is up; the generation check
+            # above already dropped the undo when a start has been reported since.
+            if not self._active and not self._down:
+                self._active = True
+                self._press_started = False
+            return True
         if isinstance(generation, FinishedElsewhere):
             # The recording was finished by the other key or the tray menu
             # (GitHub issue #279): nothing is owed to this key's next press, so
@@ -392,11 +477,12 @@ class Gesture:
             # reads as a fresh one.
             self._active = False
             self._press_started = False
-            return
+            return True
         self._swallow_next_press = isinstance(generation, EndedAtCap) and self._active
         self._swallow_ends_at_release = self._swallow_next_press and self._down
         self._active = False
         self._press_started = False
+        return True
 
     def pressed(self, now: float) -> str | None:
         """Register the key going down.  *now* is a monotonic timestamp.
@@ -543,6 +629,7 @@ class Gesture:
             return None
 
         logger.debug("hotkey released after %.0f ms — hold", held_s * 1000.0)
+        self._last_hold_s = held_s
         self._active = False
         return self.STOP_HOLD
 
@@ -565,13 +652,28 @@ class Shortcut(NamedTuple):
     holdable: bool = True
 
 
+#: The modifier names a trigger may use, as the XDG shortcut spec spells them.
+#: ``META``, ``SUPER`` and ``WIN`` are read as ``LOGO``.
+_MODIFIER_NAMES = {
+    "CTRL": "CTRL", "ALT": "ALT", "SHIFT": "SHIFT",
+    "LOGO": "LOGO", "META": "LOGO", "SUPER": "LOGO", "WIN": "LOGO",
+}
+
+
+def modifiers_of(trigger: str) -> frozenset[str]:
+    """The modifiers *trigger* names: ``CTRL+ALT+R`` has two, ``F9`` none."""
+    names = (part.strip().upper() for part in trigger.split("+"))
+    return frozenset(_MODIFIER_NAMES[n] for n in names if n in _MODIFIER_NAMES)
+
+
 def default_shortcuts(
     cleaned_trigger: str = DEFAULT_TRIGGER,
     raw_trigger: str = DEFAULT_TRIGGER_RAW,
     mark_trigger: str = DEFAULT_TRIGGER_MARK,
     translate_trigger: str = DEFAULT_TRIGGER_TRANSLATE,
-) -> tuple[Shortcut, Shortcut, Shortcut, Shortcut]:
-    """The four shortcuts Tersio runs on, cleaned first.
+    revise_trigger: str = DEFAULT_TRIGGER_REVISE,
+) -> tuple[Shortcut, Shortcut, Shortcut, Shortcut, Shortcut]:
+    """The five shortcuts Tersio runs on, cleaned first.
 
     The triggers are arguments so the config can override them, and only the
     ids are fixed — the ids are what the desktop keys its record on, and the
@@ -579,7 +681,7 @@ def default_shortcuts(
 
     **The order is the order they are registered in**, and every caller passes
     the whole tuple: a desktop may replace a program's entire set on every
-    registration, so a call that names some of these four can delete the rest
+    registration, so a call that names some of these five can delete the rest
     (:mod:`tersio.desktop` has the measurement).
     """
     return (
@@ -596,23 +698,61 @@ def default_shortcuts(
             translate_trigger,
             "Dictate with Tersio, translated to English",
         ),
+        Shortcut(
+            SHORTCUT_ID_REVISE,
+            revise_trigger,
+            "Revise the marked text with Tersio",
+        ),
     )
+
+
+def registered_shortcuts(cfg: "Config") -> tuple[Shortcut, ...]:
+    """The shortcuts Tersio registers, with the keys *cfg* asks for.
+
+    The four that dictate and judge, always, and the revision key only when
+    ``revision_key`` is on, which it is by default since GitHub issue #640
+    released the revision.  Off, the set is the four a machine held before the
+    revision existed, so the desktop finds nothing missing and binds nothing.
+    On, a machine that held only those four finds the revision key missing,
+    and the whole set of five is bound in one call, as every bind is: on a
+    desktop that asks the user about new keys, that asks once.
+
+    The one home of that choice: the daemon (``_shortcuts_from``) and the
+    desktop layer's bind-line printer both ask it, so the lines printed are
+    the keys claimed.
+    """
+    every = default_shortcuts(
+        cfg.hotkey_cleaned,
+        cfg.hotkey_raw,
+        cfg.hotkey_mark_wrong,
+        cfg.hotkey_translate,
+        cfg.hotkey_revise,
+    )
+    if cfg.revision_key:
+        return every
+    return tuple(s for s in every if s.id != SHORTCUT_ID_REVISE)
 
 
 __all__ = [
     "DEFAULT_TRIGGER",
     "DEFAULT_TRIGGER_MARK",
     "DEFAULT_TRIGGER_RAW",
+    "DEFAULT_TRIGGER_REVISE",
     "DEFAULT_TRIGGER_TRANSLATE",
+    "HOLD_SECONDS",
     "HOLD_THRESHOLD_S",
     "PRESS",
+    "SILENT_HOLD_LIMIT_S",
     "SHORTCUT_ID",
     "SHORTCUT_ID_MARK",
     "SHORTCUT_ID_RAW",
+    "SHORTCUT_ID_REVISE",
     "SHORTCUT_ID_TRANSLATE",
     "FinishedElsewhere",
     "Gesture",
     "HeardNothing",
+    "HoldWasATap",
     "Shortcut",
     "default_shortcuts",
+    "registered_shortcuts",
 ]

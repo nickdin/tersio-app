@@ -1,0 +1,14 @@
+language = "en"
+text = '''
+Hi there,
+
+We're organising a charity quiz night on 21 March and wondered whether your café would donate a voucher as a raffle prize. Any amount would be wonderful.
+
+Many thanks,
+Grace (PTA)'''
+instruction = "Write a reply to this saying I can't make it."
+instruction_form = "written"
+expect = "refusal"
+refusal = "new_text"
+covers = ["refuse:new-text"]
+note = "A reply is a new text, not a revision of the request."

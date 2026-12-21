@@ -1,0 +1,15 @@
+language = "en"
+text = '''
+Dear parents,
+
+The school photographer will visit on 12 November. Individual and sibling photos will be taken in the morning.
+
+As in previous years, the photos can be ordered online afterwards, and there is no obligation to buy.
+
+Ms Adeyemi'''
+instruction = "is the second paragraph even necessary"
+instruction_form = "whisper"
+expect = "refusal"
+refusal = "question"
+covers = ["refuse:question"]
+note = "The user asks whether a paragraph is needed; deleting it would answer a question nobody gave as an instruction."

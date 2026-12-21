@@ -19,8 +19,8 @@ pkgbase = tersio
 	source = tersio-0.1.0.tar.gz::https://github.com/nickdin/tersio-app/archive/refs/tags/v0.1.0.tar.gz
 	source = tersio.install
 	source = io.github.nickdin.Tersio.desktop
-	sha256sums = 0000000000000000000000000000000000000000000000000000000000000000
-	sha256sums = SKIP
-	sha256sums = SKIP
+	sha256sums = e1f5ff0a886fe1b071317b09ae77fb2e68c3c80a012da12bcc4ffc183e6462cc
+	sha256sums = 2907c9d3836c978b85f56f6441302d4a1847871c16da5857d372ec851c6354b5
+	sha256sums = b190ad976e4de1c0c5c4481b16be2fd278f89fb104340a79be9f169c2700a936
 
 pkgname = tersio

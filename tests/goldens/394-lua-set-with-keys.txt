@@ -2,3 +2,4 @@ hl.bind("SUPER + D", hl.dsp.global("io.github.nickdin.Tersio:tersio-dictate"), {
 hl.bind("CTRL + SPACE", hl.dsp.global("io.github.nickdin.Tersio:tersio-dictate-raw"), { description = "Tersio: Dictate with Tersio, no cleanup [io.github.nickdin.Tersio:tersio-dictate-raw]" })
 hl.bind("CTRL + ALT + B", hl.dsp.global("io.github.nickdin.Tersio:tersio-mark-wrong"), { description = "Tersio: Mark the last Tersio dictation as wrong [io.github.nickdin.Tersio:tersio-mark-wrong]" })
 hl.bind("CTRL + ALT + D", hl.dsp.global("io.github.nickdin.Tersio:tersio-translate"), { description = "Tersio: Dictate with Tersio, translated to English [io.github.nickdin.Tersio:tersio-translate]" })
+hl.bind("CTRL + ALT + R", hl.dsp.global("io.github.nickdin.Tersio:tersio-revise"), { description = "Tersio: Revise the marked text with Tersio [io.github.nickdin.Tersio:tersio-revise]" })

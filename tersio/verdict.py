@@ -114,6 +114,7 @@ honest record.
 """
 from __future__ import annotations
 
+import collections
 import logging
 import threading
 from dataclasses import dataclass
@@ -140,6 +141,9 @@ logger = logging.getLogger(__name__)
 #: How many dictations' judgments :class:`Marker` keeps in mind.  An hour of
 #: dictating is far fewer; the bound is only so the dictionary cannot grow.
 _REMEMBERED = 64
+
+#: How many claims before the newest :class:`Marker` remembers (GitHub issue #678).
+CLAIMS_REMEMBERED = 64
 
 
 def _local_now() -> datetime:
@@ -327,11 +331,20 @@ class Marker:
         #: with :attr:`_showing`, so a thumbs-down from the hotkey closes the
         #: box the same way the button does.  Called outside the lock.
         self._close: "Callable[[], None] | None" = None
-        #: The dictation a judgment has been claimed or written for.  One slot
-        #: rather than a set: judgments arrive in the order the dictations did,
-        #: and a set of every stamp in a run would grow for the life of the
-        #: process to answer a question about the last one.
+        #: The dictation a judgment has been claimed or written for most
+        #: recently.  Older claims are kept in :attr:`_claimed_before`, a
+        #: bounded memory: judgments no longer arrive in the order the
+        #: dictations did, because a text under a revision's box is judged when
+        #: it is really gone (GitHub issue #678), while a set of every stamp in
+        #: a run would grow for the life of the process.
         self._claimed: str | None = None
+        #: What :attr:`_last` was before it was last replaced, for :meth:`forget`.
+        self._before_last: str | None = None
+        #: The claims before the newest one, oldest first, at most
+        #: :data:`CLAIMS_REMEMBERED`.
+        self._claimed_before: "collections.deque[str]" = collections.deque(
+            maxlen=CLAIMS_REMEMBERED
+        )
         #: The dictation a **selection** was copied out of, if any.  Carried
         #: onto whatever judgment is written for it, because taking a piece is
         #: not a judgment and does not end the box (GitHub issue #42's
@@ -342,6 +355,14 @@ class Marker:
         #: :attr:`_claimed` is one: a newer dictation settles the older one, so
         #: there is never more than one waiting.
         self._never_shown: str | None = None
+        #: The revisions pasted over their marking: their never-shown line says
+        #: so, whenever and however it is filed, so a reader can tell it from a
+        #: revision the user never got.  Kept rather than emptied, because a
+        #: failed write puts the note back to wait.
+        self._pasted: set[str] = set()
+        #: The revisions whose box could not be drawn and whose text the
+        #: clipboard took, marked the same way and kept for the same reason.
+        self._on_clipboard: set[str] = set()
         #: The dictation whose waiting note a flush has taken and is writing
         #: right now, or ``None``.  Between the flush taking the note and its
         #: line being remembered, nothing yet says the dictation is judged, so a
@@ -384,6 +405,8 @@ class Marker:
         Called from the pipeline's worker thread.
         """
         with self._lock:
+            if self._last != dictation:
+                self._before_last = self._last
             self._last = dictation
         # A newer dictation was logged, so the last one's chance of being
         # judged with the mark key is over: nothing points at it any more.
@@ -391,8 +414,23 @@ class Marker:
         # disk write; a failed one is logged by :func:`write_verdict`.
         self.flush_never_shown(unless=dictation)
 
-    def never_shown(self, dictation: str | None) -> None:
+    def forget(self, dictation: str | None) -> None:
+        """Give back what :meth:`remember` took: *dictation* is not what the
+        thumbs-down key means after all, because it was never seen (GitHub
+        issue #682).  Only if it is still the newest."""
+        with self._lock:
+            if dictation is not None and self._last == dictation:
+                self._last = self._before_last
+
+    def never_shown(
+        self, dictation: str | None, *, pasted: bool = False, clipboard: bool = False
+    ) -> None:
         """Note that *dictation* reached the user without a box to judge.
+
+        *pasted* is for a revision pasted over the marking, and nothing else:
+        its never-shown line carries ``pasted: true``.  *clipboard* is for a
+        revised text the clipboard took because its box could not be drawn: the
+        line carries ``clipboard: true``.
 
         Not written yet, and that is the design: ``Ctrl+Alt+B`` may still judge
         it, and a dictation ends in exactly one judgment.  It is filed by the
@@ -410,6 +448,10 @@ class Marker:
         if dictation is None:
             return
         with self._lock:
+            if pasted:
+                self._pasted.add(dictation)
+            if clipboard:
+                self._on_clipboard.add(dictation)
             if self._closed:
                 closed = True
             else:
@@ -500,7 +542,7 @@ class Marker:
                 if refusal is not None:
                     return refusal
                 self._never_shown = None
-                self._claimed = dictation
+                self._set_claimed_locked(dictation)
                 took_part = self._part_of == dictation
             elif self._claimed != dictation and dictation not in self._judgments:
                 return None
@@ -603,24 +645,28 @@ class Marker:
         because a dictation finishing inside that crossing would otherwise get
         its box's judgment in first.  See "Claiming" in the module docstring.
 
-        Answers ``False`` for a dictation with no line to point at, and for the
-        dictation **most recently** claimed — nothing older.  There is one slot
-        (:attr:`_claimed`), so a claim on a newer dictation overwrites the
-        older one's, and the older one, judged earlier in the run and claimed
-        again, would be accepted and could be judged twice.  That gap is
-        deliberate and unreachable today: judgments arrive in the order the
-        dictations did, and a set of every stamp in a run would grow for the
-        life of the process to answer a question about the last one.  A caller
-        that needs "never judged twice, ever" needs more than this method
-        gives, and brings the answer to that growth with it (GitHub issue #107).
+        Answers ``False`` for a dictation with no line to point at, and for one
+        claimed already among the last :data:`CLAIMS_REMEMBERED`.  Judgments do
+        not arrive in the order the dictations did: a text under a revision's
+        box is judged when it is really gone, after the revision's own line may
+        have been (GitHub issue #678).  A claim older than that many is
+        forgotten, so the memory does not grow with the run (GitHub issue #107);
+        no gap that wide is reachable, since a text is let go of within one
+        revision.
         """
         if dictation is None:
             return False
         with self._lock:
-            if self._claimed == dictation:
+            if self._claimed == dictation or dictation in self._claimed_before:
                 return False
-            self._claimed = dictation
+            self._set_claimed_locked(dictation)
             return True
+
+    def _set_claimed_locked(self, dictation: str) -> None:
+        """Make *dictation* the newest claim, keeping the one it replaces."""
+        if self._claimed is not None and self._claimed != dictation:
+            self._claimed_before.append(self._claimed)
+        self._claimed = dictation
 
     def release(self, dictation: str | None) -> None:
         """Give a claim back, because the judgment did not happen after all.
@@ -631,6 +677,8 @@ class Marker:
         with self._lock:
             if self._claimed == dictation:
                 self._claimed = None
+            elif dictation in self._claimed_before:
+                self._claimed_before.remove(dictation)
 
     def write(
         self,
@@ -689,12 +737,19 @@ class Marker:
         late: bool = False,
     ) -> bool:
         """The one call to the log.  A seam, so the tests can interrupt it."""
+        with self._lock:
+            pasted = verdict == VERDICT_NEVER_SHOWN and dictation in self._pasted
+            clipboard = (
+                verdict == VERDICT_NEVER_SHOWN and dictation in self._on_clipboard
+            )
         return write_verdict(
             dictation=dictation,
             verdict=verdict,
             edited_text=edited_text,
             took_part=took_part,
             late=late,
+            pasted=pasted,
+            clipboard=clipboard,
             path=self._path,
         )
 
@@ -901,7 +956,7 @@ class Marker:
                 if too_old:
                     logger.info("mark pressed for %s, over an hour old — not written", target)
                     return MarkResult(False, TOO_OLD)
-                self._claimed = target
+                self._set_claimed_locked(target)
                 closer = self._close if target == self._showing else None
                 late_target = False
 

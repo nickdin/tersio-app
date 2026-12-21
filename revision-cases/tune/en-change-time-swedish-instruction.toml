@@ -1,0 +1,21 @@
+language = "en"
+text = '''
+Hi Priya,
+
+The vendor demo is on Wednesday at 3 pm in the Birch room. Please bring the the contract draft, and your laptop , we'll need both.
+
+Cheers,
+Owen'''
+instruction = "Ändra 3 pm till 4 pm."
+instruction_form = "written"
+expect = "revised"
+reply_language = "en"
+unchanged = [
+  "Hi Priya,",
+  "Please bring the the contract draft, and your laptop , we'll need both.",
+  "Cheers,\nOwen",
+]
+keep = [["4 pm"], ["Wednesday"], ["Birch"]]
+never = ["3 pm"]
+covers = ["must:untouched", "never:unasked", "must:facts", "must:language"]
+note = "A Swedish instruction on an English text changes the time only; the doubled word and the stray comma in the next sentence stay."

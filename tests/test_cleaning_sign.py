@@ -54,6 +54,10 @@ class OrderedPresenter(FakePresenter):
             raise self._cleaning_error
         await super().cleaning()
 
+    async def translating(self) -> None:
+        self.order.append("translating")
+        await super().translating()
+
     async def present(self, dictation: FinishedDictation) -> Delivered:
         self.order.append("present")
         return await super().present(dictation)

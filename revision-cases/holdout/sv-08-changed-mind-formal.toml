@@ -1,0 +1,13 @@
+language = "sv"
+instruction = "gör den kortare nej förresten gör den mer formell så den kan gå till hela avdelningen"
+instruction_form = "whisper"
+expect = "revised"
+reply_language = "sv"
+unchanged = []
+keep = ["fredag", ["sex", "18"], "dricka", "sallad"]
+never = []
+covers = ["must:ending", "must:scope", "must:facts", "must:rewritten-spelling"]
+note = "The user changes their mind mid-sentence and ends on 'more formal', a wide instruction that may change every sentence; every fact stays and the new sentences are correctly spelled."
+text = '''
+hallå! vi kör grillkväll på fredag hos mig, typ från sex. ta med nåt att grilla så fixar jag dricka och sallad. säg till om ni inte kan
+'''

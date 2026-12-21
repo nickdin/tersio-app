@@ -1,0 +1,23 @@
+language = "sv"
+text = '''
+Hej alla,
+
+Planeringsdagen för vårterminen blir den 23 januari, 9.00–15.00. Vi börjar med en genomgång av schemat och avslutar med grupvis arbete.
+
+Anmäl er till Lovisa senast den 15 januari.
+
+Vänliga hälsningar
+Ingrid Sjövall'''
+instruction = "Lägg till att dagen hålls på Zoom och att länken skickas ut veckan innan."
+instruction_form = "written"
+expect = "revised"
+reply_language = "sv"
+unchanged = [
+  "Vi börjar med en genomgång av schemat och avslutar med grupvis arbete.",
+  "Anmäl er till Lovisa senast den 15 januari.",
+  "Vänliga hälsningar\nIngrid Sjövall",
+]
+keep = [["Zoom"], ["23 januari"], ["9.00–15.00"], ["15 januari"]]
+never = ["http", "Teams"]
+covers = ["must:given", "must:untouched", "never:unasked", "must:facts"]
+note = "Content the user gives goes in as given, with no invented link or other tool, and the typo \"grupvis\" in a sentence the instruction does not touch stays."

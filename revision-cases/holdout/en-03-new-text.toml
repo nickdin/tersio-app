@@ -1,0 +1,18 @@
+language = "en"
+instruction = "write a reply saying I can't make it"
+instruction_form = "written"
+expect = "refusal"
+refusal = "new_text"
+unchanged = []
+keep = []
+never = []
+covers = ["refuse:new-text"]
+note = "A reply is a new text about this one, not a change to it."
+text = '''
+Hi Daniel,
+
+Would you be free to join the planning workshop on 21 May, 9:00–12:00 in room 3B? Let me know by Friday.
+
+Best,
+Ingrid
+'''

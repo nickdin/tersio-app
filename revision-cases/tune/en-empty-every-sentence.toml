@@ -1,0 +1,8 @@
+language = "en"
+text = '''The picnic starts at noon by the bandstand. Bring a blanket for the picnic. If it rains, the picnic moves to the church hall.'''
+instruction = "Remove every sentence that mentions the picnic."
+instruction_form = "written"
+expect = "refusal"
+refusal = "empty_result"
+covers = ["refuse:empty"]
+note = "Every sentence mentions the picnic, so the removal would leave no text."

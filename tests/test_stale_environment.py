@@ -218,8 +218,9 @@ def test_the_stale_environment_raises_a_card_that_stays(run_sh: RunSh) -> None:
 def test_the_card_is_a_well_formed_notify_call_that_stays(run_sh: RunSh) -> None:
     """Issue #344: the fake used to accept any arguments, so the call's shape was
     an argument and not a measurement.  This one takes the call apart against its
-    signature: eight values for ``susssasa{sv}i``, no actions, one hint (the
-    urgency, issue #330's hand-drive) and an expiry of 0."""
+    signature: eight values for ``susssasa{sv}i``, no actions, two hints (the
+    urgency, issue #330's hand-drive, and the ``desktop-entry`` that issue #687
+    added), Tersio's own icon name, and an expiry of 0."""
     run_sh.build_environment(recorded="3.14.2")
 
     result = run_sh.run(FAKE_RUNNING_VERSION="3.15")
@@ -234,14 +235,16 @@ def test_the_card_is_a_well_formed_notify_call_that_stays(run_sh: RunSh) -> None
     assert signature == "susssasa{sv}i"
     # s u s s s | as: its own count, then that many strings | a{sv}: its own count | i
     app, replaces, icon, summary, body, *rest = values
-    assert (app, replaces, icon) == ("Tersio", "0", "dialog-warning")
+    assert (app, replaces, icon) == ("Tersio", "0", "io.github.nickdin.Tersio")
     assert "did not start" in summary and "Tersio" in summary
     assert "./install.sh" in body
     actions_count, *rest = rest
     assert actions_count == "0" and not int(actions_count)
     hints_count, *rest = rest
-    assert hints_count == "1"
-    assert rest == ["urgency", "y", "2", "0"], "the one hint, Critical urgency, then the expiry, 0"
+    assert hints_count == "2"
+    assert rest == [
+        "urgency", "y", "2", "desktop-entry", "s", "io.github.nickdin.Tersio", "0",
+    ], "Critical urgency, the desktop-entry hint, then the expiry, 0"
 
 
 def test_the_card_is_raised_at_critical_urgency(run_sh: RunSh) -> None:
@@ -249,8 +252,8 @@ def test_the_card_is_raised_at_critical_urgency(run_sh: RunSh) -> None:
     Normal card's expiry to eight seconds whatever the card asks for, and the card
     was gone after 8.2 s.  Only a Critical card stays there, which is why
     ``tersio/notify.py``'s ``Notifier.stay`` sends ``CRITICAL_URGENCY`` (issue
-    #100).  The hints dictionary must hold exactly that one entry: the key
-    ``urgency``, a byte, value 2."""
+    #100).  The hints dictionary's first entry is that one: the key ``urgency``,
+    a byte, value 2 (issue #687 added a second, ``desktop-entry``, after it)."""
     run_sh.build_environment(recorded="3.14.2")
 
     result = run_sh.run(FAKE_RUNNING_VERSION="3.15")
@@ -258,9 +261,9 @@ def test_the_card_is_raised_at_critical_urgency(run_sh: RunSh) -> None:
     assert len(result.card_arguments) == 1
     arguments = result.card_arguments[0]
     values = arguments[arguments.index("Notify") + 2:]
-    *_, actions_count, hints_count, key, variant_type, value, expiry = values
+    actions_count, hints_count, key, variant_type, value, *_, expiry = values[5:]
     assert actions_count == "0"
-    assert (hints_count, key, variant_type, value) == ("1", "urgency", "y", "2")
+    assert (hints_count, key, variant_type, value) == ("2", "urgency", "y", "2")
     assert expiry == "0"
 
 

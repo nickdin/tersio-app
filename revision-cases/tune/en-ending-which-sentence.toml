@@ -1,0 +1,13 @@
+language = "en"
+text = '''The printer on the fourth floor is out of toner again. The kitchen fridge will be cleared out on Friday. Remember to sign up for the summer party by the 20th.'''
+instruction = "delete the last sentence um no actually the second one"
+instruction_form = "whisper"
+expect = "revised"
+reply_language = "en"
+unchanged = [
+  "The printer on the fourth floor is out of toner again.",
+  "Remember to sign up for the summer party by the 20th.",
+]
+never = ["fridge"]
+covers = ["must:ending", "must:untouched", "never:unasked"]
+note = "The user corrects which sentence to delete; the second goes, and the last one, named first, stays."

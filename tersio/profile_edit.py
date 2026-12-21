@@ -4,8 +4,9 @@ GitHub issue #354, ADR-0012.  The **window** edits every profile but Standard:
 the five dials, each a choice among its levels shown as words, and both
 additions.  Like :mod:`tersio.profile_window`, which says what the window
 shows, this is plain data and no drawing:
-:mod:`tersio.desktop.profile_window_gtk` hands every click and keystroke to a
-:class:`ProfileEditor` and draws what it answers.
+:mod:`tersio.desktop.profile_window_gtk`, which draws the Profiles page, hands
+every click and keystroke there to a :class:`ProfileEditor` and draws what it
+answers.
 
 * **Nothing applies until Save.**  Edits are held here and nowhere else, as the
   values that differ from what the file said.  No :class:`tersio.config.Config`

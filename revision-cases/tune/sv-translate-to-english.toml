@@ -1,0 +1,15 @@
+language = "sv"
+text = '''
+Hej Oskar,
+
+Tack för senast! Jag har bokat bord på restaurang Sjöboden till lördag den 9 november kl 19.00, för sex personer. Säg till om någon har allergier, så meddelar jag köket i förväg.
+
+Kram
+Elin'''
+instruction = "översätt till engelska"
+instruction_form = "whisper"
+expect = "revised"
+reply_language = "en"
+keep = [["Sjöboden"], ["9 November", "November 9"], ["19.00", "19:00", "7 pm", "7 p.m.", "7:00 pm", "7.00 pm"], ["six", "6"], ["Elin"], ["Oskar"]]
+covers = ["must:language", "must:facts", "must:text-only"]
+note = "A translation is the one instruction that changes the text's language; every name, the date, the time and the number of guests come through."

@@ -18,7 +18,9 @@ README = (REPO / "README.md").read_text(encoding="utf-8")
 
 #: The four first-screen paragraphs, copied verbatim from GitHub issue #125's
 #: resolution comment (2026-09-28), in #125's order.  Copied here, not fetched:
-#: nothing in the suite touches the network.
+#: nothing in the suite touches the network.  The third gained one clause when
+#: the revision was released, worded by Nicklas on 2026-12-14 (GitHub issue
+#: #640): "; so does a text you mark and ask Tersio to revise, whoever wrote it".
 ISSUE_125_PARAGRAPHS = (
     "**Tersio is dictation for Linux that cleans what you said to a profile of "
     "your own and shows you how often it gets it right.**",
@@ -26,7 +28,8 @@ ISSUE_125_PARAGRAPHS = (
     "the screen, with a button that copies it.",
     "Your voice never leaves the machine. The words do, only when you press the "
     "cleaned key or the translate key, and only to the cleanup service you set "
-    "up. Raw mode never "
+    "up; so does a text you mark and ask Tersio to revise, whoever wrote it. "
+    "Raw mode never "
     "touches the network. Tersio keeps a record of every dictation on your disk, "
     "and nowhere else.",
     "Tersio is at 0.x. Its author dictates with it every day on Hyprland; it is "
@@ -170,8 +173,11 @@ def test_every_tray_label_the_readme_quotes_is_a_label_the_tray_has() -> None:
         tray.QUIT_LABEL,
         tray.MIRROR_LABEL,
         tray.CLEANUP_OFF_LABEL,
+        tray.CLEANUP_OFF_REVISION_LABEL,
         tray.FINISH_LABEL,
+        tray.FINISH_INSTRUCTION_LABEL,
         tray.PROFILES_LABEL,
+        tray.SET_UP_CLEANUP_LABEL,
     }
     paragraph = next(p for p in _paragraphs(README) if p.startswith("**The tray icon**"))
     quoted = re.findall(r"\*\*(.+?)\*\*", paragraph)[1:]
@@ -194,3 +200,22 @@ OWN_SERVER_CHECK_SENTENCE = (
 
 def test_the_readme_names_the_own_server_check() -> None:
     assert OWN_SERVER_CHECK_SENTENCE in README
+
+
+# --- #640: the revision, the fourth reason to connect out --------------------
+
+#: The sentence ADR-0015 asked for when the revision was released (GitHub issue
+#: #640): the README names the revision among what leaves the machine, and says
+#: the marked text is sent as it is, whoever wrote it.
+REVISION_SENTENCE = (
+    "To revise a text you marked and asked Tersio to change, Tersio sends the "
+    "text as it is, whoever wrote it, with the words of your instruction and "
+    "Tersio's own revision prompt, to the same service as cleanup; your voice "
+    "stays here."
+)
+
+
+def test_the_readme_names_the_revision_among_what_leaves() -> None:
+    """Breaks if the README drops the fourth reason ADR-0005 and ADR-0015 name,
+    or softens "whoever wrote it"."""
+    assert REVISION_SENTENCE in README

@@ -1,4 +1,4 @@
-<!-- Copied on 2026-12-01 from the Tersio design system made in Claude Design (a claude.ai Design System artifact). This folder is Tersio's own copy and the authority from now on: a change to the look is made here, and the ticket that brings a part into the code updates that part's status below. -->
+<!-- Copied on 2026-12-01 from the Tersio design system made in Claude Design (a claude.ai Design System artifact). This folder is Tersio's own copy and the authority from now on: a change to the look is made here, and the ticket that brings a part into the code updates that part's status below. The artifact, https://claude.ai/artifact/TLASGLpP4VpffZT6vuzWRi (slug d53a8d3b-0406-4740-ae25-cfa1a3ec1335, private to Nicklas), is kept in step with this folder: it is where the look is seen, with live preview cards this folder does not have. Every change to a file here is made to the same file under the artifact's project/ in the same session (assets/logos and assets/sign are its Logos and Sign asset groups; a still picture there is an upload named in project/design-system.json, written last), and a change to how something looks also updates that card's preview.html there. Last brought fully in step on 2026-12-04. -->
 
 **Where things are in this folder.** In the text below, "the Handoff section" is `handoff.md`; "a card" is the README under `components/<Name>/`; "the Logos asset group" is `assets/logos/`, "the Sign asset group" is `assets/sign/`. The token values are `tokens.json`. The two stylesheets are in `stylesheets/`, the tray icons to install in `handoff/icons/hicolor/`. The design tool's visual preview cards and its view-only copies of the tray icons were not copied.
 
@@ -8,13 +8,13 @@ Tersio is dictation for Linux. Press a key, talk, finish: the text appears in a 
 
 This system is Tersio's look in a **quiet graphite** direction. It covers five surfaces:
 
-- **The sign:** a small pill at the bottom centre with a moving graphic and one word (Listening, Transcribing, Cleaning).
+- **The sign:** a small pill at the bottom centre with a moving graphic and one word (Listening, Transcribing, Cleaning, Translating).
 - **The box:** the finished dictation in the bottom-right corner, editable, with Wrong, Dismiss and Copy.
 - **The tray icon:** Ready, Paused and Needs attention.
-- **The profile window:** an ordinary window that follows the user's theme. Its second part is the history, a list of past dictations to copy again (the HistoryList card).
+- **The profile window:** an ordinary window that follows the user's theme. Its second part is the history, a list of past dictations to copy again (the HistoryList card), and its third is the Settings part (the Settings card).
 - **The mirror:** an HTML page of how often Tersio got it right.
 
-The sizes, wording and behaviour come from the code (commit `c48acfe`). The graphite plate and the styled buttons of the sign and the box are in the app (issue #400), and the sign's word keeps its 14px semibold type on the plate (issue #406), and the sign's moving graphic is beside its word (issue #402). The logo, the tray icons and the rest are designed here and are **not in the app yet**. The Handoff section has the stylesheets and the code changes that bring them in.
+The sizes, wording and behaviour come from the code (commit `c48acfe`). The graphite plate and the styled buttons of the sign and the box are in the app (issue #400), and the sign's word keeps its 14px semibold type on the plate (issue #406), and the sign's moving graphic is beside its word (issue #402). The sign's fourth state, Translating, is in the app too (issue #560). What else is in the app, and what is only designed here, is under Status below. The Handoff section has the stylesheets and the code changes that bring them in.
 
 ## Character
 
@@ -30,7 +30,7 @@ The sizes, wording and behaviour come from the code (commit `c48acfe`). The grap
 - **Plain English, full sentences, and the remedy in the same line.** Example: "Tersio could not show the box — your text is on the clipboard, press Ctrl+V".
 - **Cautions start with ⚠ and use an em dash** between what happened and what to do: "⚠ The numbers changed — check them against what you said".
 - **The note** reads `Swedish · 97% sure`, or `Swedish → English · 96% sure` for a translation, or `Language unknown`.
-- **Fixed words.** The sign words, the button words and the caution sentences are settled. Restyle them, don't reword them.
+- **Fixed words.** The sign words, the button words and the caution sentences are settled. Restyle them, don't reword them. A revision's result adds `Show changes` and `Hide changes`, and its note counts `new or changed` and `removed`: `2 new or changed · 1 removed`.
 - **Name what to run, never a control Tersio hasn't seen.** The tray names `./run.sh setup` and never offers to run it.
 
 ## Visual foundations
@@ -66,8 +66,8 @@ The sizes, wording and behaviour come from the code (commit `c48acfe`). The grap
 **Motion**
 
 - Short and calm: surfaces fade in and rise 6px (`duration-enter`, `ease-out`), and leave faster (`duration-exit`).
-- Only the sign loops (`loop-*`).
-- With GTK's animation setting (`gtk-enable-animations`) off, everything appears at once and the sign holds its still frame.
+- Only the sign's graphics loop: on the sign, and in the box's instruction field during a revision (`loop-*`).
+- With GTK's animation setting (`gtk-enable-animations`) off, everything appears at once; the sign and the instruction field's graphic hold their still frames.
 
 ## Logo and iconography
 
@@ -79,7 +79,7 @@ The sizes, wording and behaviour come from the code (commit `c48acfe`). The grap
 
 **Shared language:** the sign graphics, the tray icons and the logo are all rounded strokes:
 
-- The sign: bars for listening, bars becoming a line for transcribing, a sweep over lines for cleaning.
+- The sign: bars for listening, bars becoming a line for transcribing, a sweep over lines for cleaning, lines draining through a turn and written out anew for translating.
 - The tray: the mark for Ready, a pause sign for Paused, bars and "!" for Needs attention.
 
 The tray icons are symbolic, so the panel recolours them. Their states differ in shape, never only in colour.
@@ -119,13 +119,14 @@ On the box, the only symbol is ⚠ in text.
 
 **From the code:** sizes, wording, behaviour, the mirror palette, and the amber caution.
 
-**In the app (issues #400, #401, #402, #441, #445 and #448):**
+**In the app (issues #400, #401, #402, #441, #445, #448 and #560):**
 
 - the graphite plate, edge and shadow on the sign and the box
 - the sign's pill easing its width to the new word's on a change of state (`ease-out`, over `duration-state`, narrower as well as wider, ending with the fade)
 - the styled buttons: Wrong and Dismiss quiet, Copy bright and last
 - the box and the sign fade in rising 6 px and fade out (the same 180 ms transition, with the window taken down at 120 ms); with GTK's animation setting (`gtk-enable-animations`) off they appear and go at once (Hyprland's own `animations { enabled = no }` is not read)
-- the sign's moving graphic beside its word, the two loops that play (Transcribing and Cleaning; Listening follows the microphone instead), the cross-fade between states and the still frames with GTK's animation setting off (Listening's bars follow the live microphone level, issue #403; the stand-in loop is no longer played)
+- the sign's moving graphic beside its word, the three loops that play (Transcribing, Cleaning and Translating; Listening follows the microphone instead), the cross-fade between states and the still frames with GTK's animation setting off (Listening's bars follow the live microphone level, issue #403; the stand-in loop is no longer played)
+- the instruction field's graphic in a revision's box (issue #633): the sign's Listening bars, Transcribing and the Revising graphic, and the still frame it holds with GTK's animation setting off
 
 **In the app (issue #405):**
 
@@ -138,15 +139,20 @@ On the box, the only symbol is ⚠ in text.
 
 **In the app (issue #477):**
 
-- the profile window's layout, chosen on 2026-12-02 (the ProfileWindow card): the list's buttons under the list, Settings and the prompt on two tabs, Save and any question in a bar at the bottom, and the name asked for in a pop-over
+- the profile window's layout, chosen on 2026-12-02 (the ProfileWindow card): the list's buttons under the list, the dials and additions and the prompt on two tabs (the first tab is named *Dials and additions* in the design since #697, and in the app from the issue that builds the Settings part), Save and any question in a bar at the bottom, and the name asked for in a pop-over
 
 **In the app (issue #475):**
 
 - the history (the HistoryList card): the window's second part beside Profiles, with a period chooser, two date fields, a search field and a list of rows, each with its text, time, language, mode, a Copy button and a Play button or the words that the recording is gone
 
+**In the app (issue #608):**
+
+- the lockup, at the top of the window, left of the *Profiles* / *History* switcher (the ProfileWindow card); its shape is copied into `tersio/desktop/logoshape.py`, and a test is red when the copy and `assets/logos/tersio-lockup.svg` differ
+
 **Designed here, not yet in the app:**
 
-- the rest of the logo uses (the lockup and the wordmark)
+- the window's Settings part (the Settings card, issue #697): the languages, the paste switch, the sounds and the microphone, changed there with no Save button; the hotkeys and the cleanup engine shown, never changed; the one line naming the settings file. The tray's *Settings…* item and its clickable *Set up cleanup…* (the TrayIcon card). The profile's first tab named *Dials and additions* (the ProfileWindow card)
+- the wordmark alone
 
 **Not machine-checked:** the GTK stylesheet in the Handoff section was written for GTK 4. On 2026-12-01 the wave loaded it into GTK 4.18.6 on the server with 0 parsing errors (the record is `docs/acceptance-shots/issue-400-css-loads-in-gtk.txt`), but no test can load it. How it looks on a real screen, and in the laptop's own GTK, was checked by the laptop hand-drive of issue #400 on 2026-12-02: it looked right on light and dark wallpapers and the log showed no CSS warning (`docs/acceptance-queue.md`, the #400 entry). A later change to the stylesheet needs the same hand-drive again.
 

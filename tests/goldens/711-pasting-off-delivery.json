@@ -1,0 +1,93 @@
+{
+  "dictate-cleaned": {
+    "copied": [],
+    "pasted": [],
+    "shown": [
+      {
+        "layout": true,
+        "mark": "\u26a0 The microphone was too quiet \u2014 words may be missing. Raise its level in the system's sound settings",
+        "note": "English \u00b7 97% sure",
+        "text": "make it shorter"
+      }
+    ]
+  },
+  "dictate-raw": {
+    "copied": [],
+    "pasted": [],
+    "shown": [
+      {
+        "layout": true,
+        "mark": "\u26a0 The microphone was too quiet \u2014 words may be missing. Raise its level in the system's sound settings",
+        "note": "English \u00b7 97% sure",
+        "text": "make it shorter"
+      }
+    ]
+  },
+  "dictate-translate": {
+    "copied": [],
+    "pasted": [],
+    "shown": [
+      {
+        "layout": true,
+        "mark": "\u26a0 The microphone was too quiet \u2014 words may be missing. Raise its level in the system's sound settings",
+        "note": "English \u00b7 97% sure",
+        "text": "make it shorter"
+      }
+    ]
+  },
+  "dictate-with-an-unreadable-window": {
+    "copied": [],
+    "pasted": [],
+    "shown": [
+      {
+        "layout": true,
+        "mark": "\u26a0 The microphone was too quiet \u2014 words may be missing. Raise its level in the system's sound settings",
+        "note": "English \u00b7 97% sure",
+        "text": "make it shorter"
+      }
+    ]
+  },
+  "guard": "None",
+  "revision-of-a-marking": {
+    "copied": [],
+    "pasted": [],
+    "shown": [
+      {
+        "layout": false,
+        "mark": null,
+        "note": "Marked text \u00b7 13 words",
+        "text": "The meeting is on Tuesday at ten, and everyone should bring the report."
+      },
+      {
+        "layout": false,
+        "mark": null,
+        "note": "2 new or changed \u00b7 6 removed",
+        "text": "Meeting Tuesday at ten; bring the report."
+      }
+    ]
+  },
+  "revision-of-the-boxs-own-text": {
+    "copied": [],
+    "pasted": [],
+    "shown": [
+      {
+        "layout": true,
+        "mark": "\u26a0 The microphone was too quiet \u2014 words may be missing. Raise its level in the system's sound settings",
+        "note": "English \u00b7 97% sure",
+        "text": "make it shorter"
+      },
+      {
+        "layout": false,
+        "mark": null,
+        "note": "Marked text \u00b7 3 words",
+        "text": "make it shorter"
+      },
+      {
+        "layout": false,
+        "mark": null,
+        "note": "7 new or changed \u00b7 0 removed",
+        "text": "Meeting Tuesday at ten; bring the report."
+      }
+    ]
+  }
+}

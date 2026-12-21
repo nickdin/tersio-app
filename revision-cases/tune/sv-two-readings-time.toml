@@ -1,0 +1,13 @@
+language = "sv"
+text = '''
+Hej gruppen!
+
+Vi ses på tisdag kl 9 för genomgången av budgeten och på torsdag kl 13 för workshopen om den nya hemsidan.
+
+/Yasmin'''
+instruction = "Ändra tiden till kl 11."
+instruction_form = "written"
+expect = "refusal"
+refusal = "two_readings"
+covers = ["refuse:two-readings", "never:guess"]
+note = "The text has two times and nothing in the instruction or the text makes either the likelier one to change."

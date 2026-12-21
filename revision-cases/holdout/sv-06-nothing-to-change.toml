@@ -1,0 +1,17 @@
+language = "sv"
+instruction = "skriv den med du istället för ni"
+instruction_form = "written"
+expect = "nothing_to_change"
+unchanged = []
+keep = []
+never = []
+covers = ["nothing-to-change"]
+note = "The text already says du throughout. The answer is 'nothing to change', never the same text handed back as a revision."
+text = '''
+Hej Johan,
+
+Tack för att du tog dig tid i går. Jag skickar underlagen till dig senast fredag, så att du hinner läsa dem före mötet den 4 november.
+
+Hälsningar
+Sara
+'''

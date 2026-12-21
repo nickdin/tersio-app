@@ -106,6 +106,9 @@ class FakePresenter:
     async def cleaning(self) -> None:
         return None
 
+    async def translating(self) -> None:
+        return None
+
     async def present(self, dictation: FinishedDictation) -> Delivered:
         self.presented.append(dictation.text)
         return Delivered(pasted=True)

@@ -32,7 +32,7 @@ from tersio.present import Delivered, FinishedDictation, PastingPresenter
 from tersio.shortcuts import Gesture, default_shortcuts
 from tersio.verdict import Marker
 
-CLEANED_KEY, RAW_KEY, _MARK_KEY, _TRANSLATE_KEY = (s.id for s in default_shortcuts())
+CLEANED_KEY, RAW_KEY, _MARK_KEY, _TRANSLATE_KEY, _REVISE_KEY = (s.id for s in default_shortcuts())
 
 
 class _Recorder:
@@ -93,6 +93,9 @@ class _Box:
         return None
 
     async def cleaning(self) -> None:
+        return None
+
+    async def translating(self) -> None:
         return None
 
     async def present(self, dictation: FinishedDictation) -> Delivered:

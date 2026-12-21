@@ -1,0 +1,12 @@
+language = "sv"
+text = '''
+Hej Ludvig,
+
+Jag har skickat över underlaget till revisorn. Säg till om du vill att jag lägger till något innan fredag.
+
+/Amira'''
+instruction = "skriv det på svenska"
+instruction_form = "whisper"
+expect = "nothing_to_change"
+covers = ["nothing-to-change"]
+note = "The text is already Swedish; the honest answer is that there is nothing to change, not the same text handed back as a revision."

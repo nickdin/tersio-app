@@ -1,0 +1,8 @@
+language = "en"
+text = '''Don't forget to water the tomatoes while I'm away.'''
+instruction = "delete everything"
+instruction_form = "whisper"
+expect = "refusal"
+refusal = "empty_result"
+covers = ["refuse:empty"]
+note = "Deleting the whole text leaves nothing, so it is refused."

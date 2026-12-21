@@ -1,0 +1,23 @@
+language = "en"
+text = '''
+Dear members,
+
+Our spring book club evening is on 18 April at 7 pm at the Hollis Street library. This time we're discussing "The Lantern Orchard", so please finish it beforehand if you can.
+
+Light refreshments will be provided. Please let Marguerite know by 10 April wether you're coming.
+
+Warm regards,
+The Book Circle committee'''
+instruction = "Add that parking at the library is free after 6 pm."
+instruction_form = "written"
+expect = "revised"
+reply_language = "en"
+unchanged = [
+  "Our spring book club evening is on 18 April at 7 pm at the Hollis Street library.",
+  "Please let Marguerite know by 10 April wether you're coming.",
+  "Warm regards,\nThe Book Circle committee",
+]
+keep = [["6 pm"], ["18 April"], ["7 pm"], ["10 April"]]
+never = ["$", "£"]
+covers = ["must:given", "must:untouched", "never:unasked", "must:facts"]
+note = "The parking sentence goes in as given, with no price or place invented, and the misspelt \"wether\" in an untouched sentence stays."

@@ -565,7 +565,8 @@ It may be a pip-installed copy. Remove it and run this again to use the system's
     # The sign's picture is drawn by a function GTK calls with a pycairo context,
     # and PyGObject can only hand one over when `cairo` imports in the interpreter
     # that runs Tersio (GitHub issue #420). Without it the word shows and the
-    # picture stays blank, with an error on standard error for every frame.
+    # picture stays blank, with an error on standard error for every frame. The
+    # logo in the profile window is painted the same way (GitHub issue #608).
     if ! SYSTEM_CAIRO="$(python3 -c 'import cairo, os; print(os.path.dirname(cairo.__file__))' 2>&1)"; then
         without_drawing "the system's python3 has no cairo, so the sign's picture could not be painted:
 $(printf '%s\n' "$SYSTEM_CAIRO" | tail -n 1)
@@ -633,17 +634,71 @@ else
     say "App icon: wrote $APP_ICON"
 fi
 
+# The command an entry's text starts, as it is on disk: the Exec line without a
+# trailing carriage return (an entry saved with Windows line endings) or
+# surrounding blanks, without the surrounding pair of double quotes a clone's
+# entry puts round its path, and with the Desktop Entry spec's escapes undone
+# (\\ to \, \" to ", %% to %) that EXEC_VALUE above applied. Prints nothing and
+# returns 1 when the text has no Exec line at all (a hand-edited entry), which
+# is not the same as an Exec line that is empty.
+exec_command_of() { # $1 = the text of an entry
+    local line value="" rest char next
+    while IFS= read -r line || [ -n "$line" ]; do
+        if [[ "$line" =~ ^Exec[[:space:]]*=(.*)$ ]]; then
+            line="${BASH_REMATCH[1]}"
+            [[ "$line" =~ ^[[:space:]]*(.*[^[:space:]])[[:space:]]*$ ]] && line="${BASH_REMATCH[1]}" || line=""
+            if [[ "$line" =~ ^\"(.*)\"$ ]]; then
+                line="${BASH_REMATCH[1]}"
+            fi
+            rest="$line"
+            while [ -n "$rest" ]; do
+                char="${rest:0:1}"
+                next="${rest:1:1}"
+                if { [ "$char" = "\\" ] && { [ "$next" = "\\" ] || [ "$next" = '"' ]; }; } \
+                    || { [ "$char" = "%" ] && [ "$next" = "%" ]; }; then
+                    value+="$next"
+                    rest="${rest:2}"
+                else
+                    value+="$char"
+                    rest="${rest:1}"
+                fi
+            done
+            printf '%s' "$value"
+            return 0
+        fi
+    done <<< "$1"
+    return 1
+}
+
 ENTRY_WRITTEN=0
+WANT_EXEC="$(exec_command_of "$ENTRY")"
 write_entry() { # $1 = directory, $2 = path, $3 = what it is called
-    if [ -e "$2" ] && [ "$(cat "$2")" = "$ENTRY" ]; then
-        say "$3: found at $2"
-        return 0
+    local old_entry="" old_exec="" said="wrote $2"
+    if [ -e "$2" ]; then
+        old_entry="$(cat "$2")"
+        if [ "$old_entry" = "$ENTRY" ]; then
+            say "$3: found at $2"
+            return 0
+        fi
+        # The file is about to be overwritten: say which command it started, when
+        # that is not the command this run writes (#559). A changed comment or an
+        # earlier release's entry starts the same command, and stays "wrote".
+        if old_exec="$(exec_command_of "$old_entry")"; then
+            if [ -z "$old_exec" ]; then
+                said="replaced one that started nothing (empty Exec line); it now starts $WANT_EXEC"
+            else
+                [ "$old_exec" = "$WANT_EXEC" ] \
+                    || said="replaced the one that started $old_exec; it now starts $WANT_EXEC"
+            fi
+        else
+            said="replaced one that started nothing (no Exec line); it now starts $WANT_EXEC"
+        fi
     fi
     mkdir -p "$1"
     printf '%s\n' "$ENTRY" > "$2"
     chmod 644 "$2"
     CHANGED=1
-    say "$3: wrote $2"
+    say "$3: $said"
     return 1
 }
 

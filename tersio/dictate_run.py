@@ -100,6 +100,9 @@ class PrintingPresenter:
     async def cleaning(self) -> None:
         return None
 
+    async def translating(self) -> None:
+        return None
+
     async def present(self, dictation: FinishedDictation) -> Delivered:
         print(dictation.text, file=self._out)
         # The nearest existing road to "reached the user, no box": the pasted

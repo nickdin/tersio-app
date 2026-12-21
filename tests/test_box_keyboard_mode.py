@@ -168,6 +168,7 @@ def _fading(drawing) -> list:  # noqa: ANN001
     drawing._motion = SimpleNamespace(
         arriving=lambda animate: None,
         leave=lambda animate, finish: waiting.append(finish),
+        end_the_other_leaves=lambda: None,  # no other surface here (#444)
     )
     return waiting
 

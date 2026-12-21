@@ -58,13 +58,26 @@ class FakeBox:
         #: :class:`tersio.box.Buttons` this box's presses were given, and the
         #: caution about the text itself if there was one (GitHub issue #24).
         self.shown: list[tuple[str, str, box.Buttons, str | None]] = []
+        #: The :class:`tersio.box.Layout` each show asked for, one per entry of
+        #: :attr:`shown`; ``None`` where the caller passed none, which is every
+        #: dictation's box (GitHub issue #629).
+        self.layouts: list[box.Layout | None] = []
         self.hides = 0
+        #: What the user has made of the text, or ``None`` for untouched.
+        self.typed: str | None = None
+        #: Every stage the instruction field was told, with its words
+        #: (GitHub issue #633).
+        self.progress: list[tuple[str | None, str]] = []
 
-    def show(self, text: str, note: str, buttons, *, mark: str | None = None):  # noqa: ANN001, ANN201
+    def show(self, text: str, note: str, buttons, *, mark: str | None = None, layout=None):  # noqa: ANN001, ANN201
         self.shown.append((text, note, buttons, mark))
+        self.layouts.append(layout)
         if self._show_error is not None:
             raise self._show_error
         return lambda _timeout: self.appears
+
+    def show_progress(self, stage: str | None, words: str) -> None:
+        self.progress.append((stage, words))
 
     def hide(self) -> None:
         self.hides += 1
@@ -84,6 +97,20 @@ class FakeBox:
     def press_dismiss(self) -> None:
         """The second button, pressed the same way (GitHub issue #86)."""
         self.shown[-1][2].dismiss()
+
+    def press_escape(self) -> None:
+        """Escape in the box: the drawing hands it on as *Dismiss* only on a box
+        whose layout says so, a revision's (GitHub issue #629); on a dictation's
+        box it does nothing, as before."""
+        layout = self.layouts[-1]
+        if layout is not None and layout.escape_dismisses:
+            self.shown[-1][2].dismiss()
+
+    def read_box_text(self):  # noqa: ANN201
+        """What is in the edit field: :attr:`typed` when a test put the user's
+        typing there, else the text last shown (GitHub issue #636)."""
+        shown = self.shown[-1][0] if self.typed is None else self.typed
+        return lambda _timeout: shown
 
     def press_wrong(self) -> None:
         """Thumbs-down on the box (GitHub issue #42)."""

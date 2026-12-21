@@ -1,0 +1,71 @@
+Box orientation=vertical spacing=12
+  Box orientation=horizontal spacing=8
+    DropDown choices=['All', 'Today', 'Last seven days', 'Two dates']
+    Entry placeholder='From YYYY-MM-DD' hidden
+    Entry placeholder='To YYYY-MM-DD' hidden
+    SearchEntry placeholder='Search the text'
+  Label 'a problem' css=['warning']
+  Label '' css=['dim-label'] hidden
+  ScrolledWindow
+    _HistoryList
+      Row
+        Box css=['tersio-history-row'] orientation=horizontal spacing=12
+          Box orientation=vertical spacing=4
+            Frame
+              _HistoryField 'text 1'
+            _FactsLine css=['tersio-facts']
+              Label '2026-12-02 14:59' css=['dim-label']
+              Label 'sv' css=['tersio-tag', 'tersio-tag-active']
+              Label 'cleaned' css=['tersio-tag', 'tersio-tag-active']
+              Label 'Can be changed until 15:59' css=['dim-label']
+          _RowActions orientation=vertical spacing=4
+            Box orientation=vertical spacing=4
+              Button 'Copy'
+              Button 'Wrong'
+              Button 'Play'
+      Row
+        Box css=['tersio-history-row'] orientation=horizontal spacing=12
+          Box orientation=vertical spacing=4
+            Label 'text 2'
+            _FactsLine css=['tersio-facts']
+              Label '2026-12-02 11:40' css=['dim-label']
+              Label 'sv → en' css=['tersio-tag', 'tersio-tag-active']
+              Label 'translated' css=['tersio-tag', 'tersio-tag-active']
+          _RowActions orientation=vertical spacing=4
+            Box orientation=vertical spacing=4
+              Button 'Copy'
+              Button 'Stop'
+      Row
+        Box css=['tersio-history-row'] orientation=horizontal spacing=12
+          Box orientation=vertical spacing=4
+            Frame
+              _HistoryField 'text 3'
+            Label 'Heard: what was heard' css=['dim-label']
+            _FactsLine css=['tersio-facts']
+              Label '2026-12-02 14:55' css=['dim-label']
+              Label 'sv' css=['tersio-tag', 'tersio-tag-active']
+              Label 'cleaned' css=['tersio-tag', 'tersio-tag-active']
+              Label 'Can be changed until 15:55' css=['dim-label']
+          _RowActions orientation=vertical spacing=4
+            Box orientation=vertical spacing=4
+              Button 'Copy'
+              Button 'Wrong'
+              Button 'Play'
+            Label 'it would not play' css=['dim-label']
+      Row
+        Box css=['tersio-history-row'] orientation=horizontal spacing=12
+          Box orientation=vertical spacing=4
+            Frame
+              _HistoryField 'text 4'
+            _FactsLine css=['tersio-facts']
+              Label '2026-12-02 14:50' css=['dim-label']
+              Label 'sv' css=['tersio-tag', 'tersio-tag-active']
+              Label 'raw' css=['tersio-tag', 'tersio-tag-active']
+              Label 'Can be changed until 15:50' css=['dim-label']
+          _RowActions orientation=vertical spacing=4
+            Box orientation=vertical spacing=4
+              Button 'Copy'
+              Button 'Wrong'
+              Label 'The recording is gone' css=['dim-label']
+  Label '' css=['dim-label'] hidden
+  Label 'a notice' css=['dim-label']

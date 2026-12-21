@@ -25,4 +25,13 @@ Install the exact files from `handoff/icons/hicolor/`. They are stored as plain 
 ## Words around the icon (fixed)
 
 - **Tooltip titles:** `Tersio`, `Tersio — recording`, `Tersio — needs attention: open the menu`.
-- **Menu:** `Pause` / `Resume`, `Finish the dictation` (only while recording), `How often Tersio gets it right…`, `Profiles…`, one line per profile with the active one marked, a greyed version line, and `Quit`. Greyed status lines appear only while they are true.
+- **Menu:** `Pause` / `Resume`, `Finish the dictation` (only while recording; `Finish the instruction` while a revision's instruction is heard, and the recording hover and note name the same entry), `How often Tersio gets it right…`, `Profiles…`, `History…`, one line per profile with the active one marked, a greyed version line, and `Quit`. Greyed status lines appear only while they are true.
+- **No cleanup key:** `Cleaned dictation is off, and so is the translate key`; with the revision key on (`revision_key`), `Cleaned dictation is off, and so are the translate key and the revision key`. The tooltips and the start-up card name the same keys.
+
+## The Settings item and Set up cleanup (designed here, not yet in the app)
+
+Designed in issue #697, built in the issues of the Settings part; nothing here is in the code yet.
+
+- **`Settings…`** opens the window at its third part, the Settings card, and stands directly under `History…`. Like `Profiles…` and `History…` it is there only when the tray was handed a window to open.
+- **`Set up cleanup…`** replaces the greyed cleanup-off line (the one above). It is a clickable item in the plain menu style, not greyed, and it stands where the greyed line stood. Pressing it opens the running road's setup command (`./run.sh setup`, or `tersio setup` on the package road) in a terminal, the same as the Settings part's *Change engine…* and *Set up cleanup…*. The tray never stores a key itself: setup, in the terminal, does. Which keys are off is still said by the tooltip, the item's hover text and the start-up card, in the words above.
+- **No terminal can be opened.** The tray says so and gives the command to copy: one message card, in the way the tray shows every other note, reads *No terminal could be opened. Copy this command and run it yourself:* and under it the command in the monospace. The card is where the command can be selected, since a menu line cannot be copied from. The item stays where it is, so the user can press it again.

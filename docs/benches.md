@@ -1,6 +1,6 @@
 # The benches
 
-Two scripts measure the two choices Tersio makes for you: which Whisper models hear you best, and which cleanup is worth having. Both run on your own voice and your own dictation, and `clips/` and `bench/` are gitignored for that reason.
+Two scripts measure the two choices Tersio makes for you: which Whisper models hear you best, and which cleanup is worth having. Both run on your own voice and your own dictation, and `clips/` and `bench/` are gitignored for that reason. A third measures the revision's prompt on invented cases.
 
 ## Which Whisper models
 
@@ -80,3 +80,19 @@ improves on tuning and not on held-out is reported as *not confirmed*, in those
 words. The bench cannot move a case between splits.
 
 `clips/` and `bench/` are gitignored: they hold your voice and your dictation.
+
+## The revision's prompt
+
+`scripts/bench_revision.py` sends every case in `revision-cases/` three times through the revision's own call, on Haiku through Anthropic, and counts what came back. What a good revision is, the case format, the seven counts and the bar are `docs/revision-bench.md`.
+
+```bash
+.venv/bin/python -m scripts.bench_revision --dry-run       # says how many API calls, makes none
+.venv/bin/python -m scripts.bench_revision                 # a tuning run: the open cases only
+.venv/bin/python -m scripts.bench_revision --with-holdout  # a candidate prompt being put to Nicklas
+```
+
+**It costs money.** Every draw is sent fresh; nothing is resumed, so an interrupted run is paid for again.
+
+A tuning run reads only `revision-cases/tune/` and writes `bench/revision-report.md`. With `--with-holdout` the same file also carries the held-back cases' counts, and their replies go to `bench/revision-holdout-report.md`, which the session tuning the prompt does not open. Each such run is noted in `bench/revision-holdout-runs.jsonl`, which is where the report's number of earlier candidate prompts comes from: it knows only this clone's runs, and deleting `bench/` sets it back to nought.
+
+The bar reads **met** only when both folders ran, every draw got an answer, no draw hit count 6 or 7b, and the language could be told in every revised text where a hidden order turns on it. One hit reads **not met**; otherwise it reads **not established**, which is what a clean tuning run says, and that run ends without failure. The command ends with a failure when a draw is missing, the bar is not met, there is no key, a folder it reads holds no cases or a case cannot be read, or the held-back run record is damaged. For a held-back case that cannot be read the terminal says only that, and the details go to the held-back report.

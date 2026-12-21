@@ -86,7 +86,7 @@ def _check(binds: str, state: hk.MissingState) -> None:
 def test_hyprland_hands_up_the_one_shortcut_whose_line_is_missing() -> None:
     state = hk.MissingState()
 
-    _check(_binds_for(SHORTCUTS[0], SHORTCUTS[1], SHORTCUTS[2]), state)
+    _check(_binds_for(SHORTCUTS[0], SHORTCUTS[1], SHORTCUTS[2], SHORTCUTS[4]), state)
 
     missing = state.get()
     assert missing is not None

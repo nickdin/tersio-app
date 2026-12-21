@@ -76,8 +76,24 @@ class FakeNotifier:
 class FakeFocusGuard:
     """Stands in for the guard, so a presenter carrying one can be recognised."""
 
+    async def start(self) -> bool:
+        return True
+
+    async def close(self) -> None:
+        return None
+
     async def current(self):  # noqa: ANN202
         return None
+
+    async def bring_forward(self, window):  # noqa: ANN001, ANN202
+        from tersio.desktop import front
+
+        return front.done() if window else front.nothing_to_do()
+
+    async def wait_for_focus(self, window, timeout=1.0):  # noqa: ANN001, ANN202
+        from tersio.desktop import front
+
+        return await front.wait_until_focused(self.current, window, timeout=timeout)
 
 
 def _no_drawing(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -235,27 +251,43 @@ class FakeGuard:
         self.start_calls += 1
         return self._starts
 
+    async def close(self) -> None:
+        return None
+
     async def current(self):  # noqa: ANN202
         return None
+
+    async def bring_forward(self, window):  # noqa: ANN001, ANN202
+        from tersio.desktop import front
+
+        return front.done() if window else front.nothing_to_do()
+
+    async def wait_for_focus(self, window, timeout=1.0):  # noqa: ANN001, ANN202
+        from tersio.desktop import front
+
+        return await front.wait_until_focused(self.current, window, timeout=timeout)
 
 
 def _guard_for(*, pasting: bool, guard: FakeGuard):  # noqa: ANN202
     cfg = Config._defaults()
     cfg.paste_into_focused_window = pasting
-    return asyncio.run(daemon._focus_guard_for(cfg, guard))
+    reader = asyncio.run(daemon._window_reader_for(guard))
+    return daemon._focus_guard_for(cfg, reader)
 
 
-def test_the_box_path_never_turns_the_focus_guard_on() -> None:
-    """The ticket's second criterion: no reader, so no reading.
+def test_the_box_path_reads_the_window_but_turns_no_guard_on() -> None:
+    """GitHub issue #711 overturned "no reader, so no reading" (issue #85).
 
-    ``start()`` is what loads the KWin script for its trial reading, so a guard
-    nobody starts is a guard that costs nothing — neither at start-up nor the
-    ~213 ms the first dictation of a run used to pay before the microphone.
+    The window is read at every press whatever the setting, so the reading is
+    started with pasting off (one ``start()``); the *guard*, the part that
+    refuses a paste, stays off.  Red if the guard comes on with pasting off
+    (``is None`` fails) or the reading is not started (``start_calls == 1``
+    fails, and every press then carries *unknown*).
     """
     guard = FakeGuard()
 
     assert _guard_for(pasting=False, guard=guard) is None
-    assert guard.start_calls == 0
+    assert guard.start_calls == 1
 
 
 def test_turning_pasting_on_turns_the_focus_guard_on() -> None:

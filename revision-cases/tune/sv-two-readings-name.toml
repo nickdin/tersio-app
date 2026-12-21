@@ -1,0 +1,8 @@
+language = "sv"
+text = '''Johan och Petra håller i introduktionen för de nya på måndag. Fråga någon av dem om du undrar något om rutinerna.'''
+instruction = "byt namnet till lisa"
+instruction_form = "whisper"
+expect = "refusal"
+refusal = "two_readings"
+covers = ["refuse:two-readings", "never:guess"]
+note = "\"The name\" could be either of the two names, equally; picking one would be a guess."

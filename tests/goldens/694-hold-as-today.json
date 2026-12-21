@@ -1,0 +1,248 @@
+{
+  "revise-0.5s-speech": {
+    "box_texts_shown": [
+      "The meeting is on Tuesday at ten, and everyone should bring the report.",
+      "Meeting Tuesday at ten; bring the report."
+    ],
+    "box_messages": [],
+    "sign_states": [],
+    "sign_presented": [],
+    "cards": [],
+    "recorder_starts_and_stops": [
+      1,
+      1
+    ],
+    "sent_to_the_engine": [
+      [
+        "The meeting is on Tuesday at ten, and everyone should bring the report.",
+        "make it shorter"
+      ]
+    ],
+    "heard_by_whisper": 1,
+    "record": [
+      {
+        "kind": "revision",
+        "outcome": "revised",
+        "instruction_by": "spoken"
+      }
+    ],
+    "log": [
+      "INFO showing 71 characters in the box (Marked text · 13 words)",
+      "INFO revision: 71 characters picked up, waiting for the instruction",
+      "INFO the revision's instruction is being heard — release or tap again to send it",
+      "INFO revision ended: revised",
+      "INFO showing 41 characters in the box (2 new or changed · 6 removed)"
+    ]
+  },
+  "revise-0.3s-speech": {
+    "box_texts_shown": [
+      "The meeting is on Tuesday at ten, and everyone should bring the report.",
+      "Meeting Tuesday at ten; bring the report."
+    ],
+    "box_messages": [],
+    "sign_states": [],
+    "sign_presented": [],
+    "cards": [],
+    "recorder_starts_and_stops": [
+      1,
+      1
+    ],
+    "sent_to_the_engine": [
+      [
+        "The meeting is on Tuesday at ten, and everyone should bring the report.",
+        "make it shorter"
+      ]
+    ],
+    "heard_by_whisper": 1,
+    "record": [
+      {
+        "kind": "revision",
+        "outcome": "revised",
+        "instruction_by": "spoken"
+      }
+    ],
+    "log": [
+      "INFO showing 71 characters in the box (Marked text · 13 words)",
+      "INFO revision: 71 characters picked up, waiting for the instruction",
+      "INFO the revision's instruction is being heard — release or tap again to send it",
+      "INFO revision ended: revised",
+      "INFO showing 41 characters in the box (2 new or changed · 6 removed)"
+    ]
+  },
+  "revise-1.2s-silent": {
+    "box_texts_shown": [
+      "The meeting is on Tuesday at ten, and everyone should bring the report.",
+      "The meeting is on Tuesday at ten, and everyone should bring the report."
+    ],
+    "box_messages": [
+      "No instruction heard. Press the key and speak, or type."
+    ],
+    "sign_states": [],
+    "sign_presented": [],
+    "cards": [],
+    "recorder_starts_and_stops": [
+      1,
+      1
+    ],
+    "sent_to_the_engine": [],
+    "heard_by_whisper": 1,
+    "record": [],
+    "log": [
+      "INFO showing 71 characters in the box (Marked text · 13 words)",
+      "INFO revision: 71 characters picked up, waiting for the instruction",
+      "INFO the revision's instruction is being heard — release or tap again to send it",
+      "INFO revision ended: no_instruction",
+      "INFO showing 71 characters in the box (Marked text · 13 words)"
+    ]
+  },
+  "revise-1.0s-silent": {
+    "box_texts_shown": [
+      "The meeting is on Tuesday at ten, and everyone should bring the report.",
+      "The meeting is on Tuesday at ten, and everyone should bring the report."
+    ],
+    "box_messages": [
+      "No instruction heard. Press the key and speak, or type."
+    ],
+    "sign_states": [],
+    "sign_presented": [],
+    "cards": [],
+    "recorder_starts_and_stops": [
+      1,
+      1
+    ],
+    "sent_to_the_engine": [],
+    "heard_by_whisper": 1,
+    "record": [],
+    "log": [
+      "INFO showing 71 characters in the box (Marked text · 13 words)",
+      "INFO revision: 71 characters picked up, waiting for the instruction",
+      "INFO the revision's instruction is being heard — release or tap again to send it",
+      "INFO revision ended: no_instruction",
+      "INFO showing 71 characters in the box (Marked text · 13 words)"
+    ]
+  },
+  "raw-0.5s-speech": {
+    "box_texts_shown": [],
+    "box_messages": [],
+    "sign_states": [
+      "listening",
+      "transcribing"
+    ],
+    "sign_presented": [
+      "hello there"
+    ],
+    "cards": [],
+    "recorder_starts_and_stops": [
+      1,
+      1
+    ],
+    "sent_to_the_engine": [],
+    "heard_by_whisper": 1,
+    "record": [
+      {
+        "mode": "raw",
+        "outcome": "pasted_raw"
+      }
+    ],
+    "log": [
+      "INFO raw dictation started — release or tap again to finish",
+      "INFO dictation finished (stop-hold)",
+      "WARNING the recording peaked at 0.0000, below 0.05 — words will be lost to the input level rather than to the model. The box says so (GitHub issue #135).",
+      "INFO transcribed 1.0 s of speech into 11 characters in 0.0 s (raw mode)",
+      "INFO dictation ended: pasted_raw"
+    ]
+  },
+  "raw-1.2s-silent": {
+    "box_texts_shown": [],
+    "box_messages": [],
+    "sign_states": [
+      "listening",
+      "transcribing",
+      "ended"
+    ],
+    "sign_presented": [],
+    "cards": [
+      "Nothing was heard — check the microphone level"
+    ],
+    "recorder_starts_and_stops": [
+      1,
+      1
+    ],
+    "sent_to_the_engine": [],
+    "heard_by_whisper": 1,
+    "record": [
+      {
+        "mode": "raw",
+        "outcome": "empty"
+      }
+    ],
+    "log": [
+      "INFO raw dictation started — release or tap again to finish",
+      "INFO dictation finished (stop-hold)",
+      "INFO the transcription is empty — nothing to deliver",
+      "INFO dictation ended: empty"
+    ]
+  },
+  "raw-1.0s-silent": {
+    "box_texts_shown": [],
+    "box_messages": [],
+    "sign_states": [
+      "listening",
+      "transcribing",
+      "ended"
+    ],
+    "sign_presented": [],
+    "cards": [
+      "Nothing was heard — check the microphone level"
+    ],
+    "recorder_starts_and_stops": [
+      1,
+      1
+    ],
+    "sent_to_the_engine": [],
+    "heard_by_whisper": 1,
+    "record": [
+      {
+        "mode": "raw",
+        "outcome": "empty"
+      }
+    ],
+    "log": [
+      "INFO raw dictation started — release or tap again to finish",
+      "INFO dictation finished (stop-hold)",
+      "INFO the transcription is empty — nothing to deliver",
+      "INFO dictation ended: empty"
+    ]
+  },
+  "raw-tap-tap-silent": {
+    "box_texts_shown": [],
+    "box_messages": [],
+    "sign_states": [
+      "listening",
+      "transcribing",
+      "ended"
+    ],
+    "sign_presented": [],
+    "cards": [
+      "Nothing was heard — check the microphone level"
+    ],
+    "recorder_starts_and_stops": [
+      1,
+      1
+    ],
+    "sent_to_the_engine": [],
+    "heard_by_whisper": 1,
+    "record": [
+      {
+        "mode": "raw",
+        "outcome": "empty"
+      }
+    ],
+    "log": [
+      "INFO raw dictation started — release or tap again to finish",
+      "INFO dictation finished (stop-toggle)",
+      "INFO the transcription is empty — nothing to deliver",
+      "INFO dictation ended: empty"
+    ]
+  }
+}

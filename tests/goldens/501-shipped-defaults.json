@@ -10,6 +10,8 @@
   "hotkey_raw": "CTRL+SPACE",
   "hotkey_mark_wrong": "CTRL+ALT+B",
   "hotkey_translate": "CTRL+ALT+D",
+  "hotkey_revise": "CTRL+ALT+R",
+  "revision_key": true,
   "paste_into_focused_window": false,
   "sounds": true,
   "sample_rate": 16000,

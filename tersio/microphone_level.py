@@ -1,9 +1,10 @@
 """How loud the microphone is right now.  One home.
 
-GitHub issue #403.  While Tersio is listening the sign's bars follow the voice,
+GitHub issue #403.  While Tersio is listening the sign's bars, and the bars in a revision's
+instruction field (issue #633), follow the voice,
 so something has to say how loud the room is at this moment.  This object is
-that one fact: the recorder writes it, the sign reads it, and each is handed the
-same object rather than a copy of it, the way
+that one fact: the recorder writes it, the sign and the box's instruction field
+read it, and each is handed the same object rather than a copy of it, the way
 :class:`tersio.microphone_fallback.MicrophoneFallback` is (``CLAUDE.md`` § Traps:
 never keep two copies of shared state).
 
@@ -63,7 +64,7 @@ class MicrophoneLevel:
     """The loudness of the last block the microphone delivered.
 
     :meth:`feed` is the writer's (the recorder's audio callback), :attr:`value`
-    the reader's (the sign, on the GTK thread), and :meth:`reset` puts it back
+    the readers' (the sign's bars and the instruction field's, on the GTK thread), and :meth:`reset` puts it back
     to quiet when a recording starts or ends, so one dictation's last loud
     block is never what the next one opens with.
     """

@@ -19,7 +19,7 @@ from tersio import daemon, tray
 from tersio.desktop import MissingHotkeys, hyprland
 from tersio.desktop.hyprland import hotkeys as hk
 from tersio.identity import APP_ID
-from tersio.shortcuts import default_shortcuts
+from tersio.shortcuts import default_shortcuts, registered_shortcuts
 
 SHORTCUTS = default_shortcuts()
 
@@ -276,7 +276,12 @@ def test_following_the_remedy_gives_lines_the_check_accepts(
         [{"dispatcher": "__lua", "description": d} for d in _descriptions(lines)]
     )
 
-    assert asyncio.run(hk.HyprlandHotkeys(_Listener(), SHORTCUTS, hyprctl).recheck()) is None
+    # The check holds the keys the daemon claims under the config the printer
+    # read: the revision key only while `revision_key` is on (#629).
+    from tersio.config import Config
+
+    claimed = registered_shortcuts(Config._defaults())
+    assert asyncio.run(hk.HyprlandHotkeys(_Listener(), claimed, hyprctl).recheck()) is None
 
 
 # ---------------------------------------------------------------------------

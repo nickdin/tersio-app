@@ -6,7 +6,7 @@ listener with its own words and checks, and the same call works for both.
 
 The portal reports the key going down (``Activated``) and coming back up
 (``Deactivated``) as separate signals, which :class:`tersio.shortcuts.Gesture`
-turns into tap and hold.  All four shortcuts are registered in one portal
+turns into tap and hold.  All five shortcuts are registered in one portal
 session (``BindShortcuts`` takes a list).
 
 **The traps written below were measured on KDE**, where the portal attaches a
@@ -31,6 +31,7 @@ from tersio.exception_text import exception_text
 from tersio.shortcuts import (
     HOLD_THRESHOLD_S,
     PRESS,
+    HOLD_SECONDS,
     START_GENERATION,
     Gesture,
     Shortcut,
@@ -96,7 +97,16 @@ class HotkeyListener:
         """Every shortcut this listener registers, in registration order."""
         return self._shortcuts
 
-    def reset(self, shortcut_id: str, generation: "int | None" = None) -> None:
+    def held(self, shortcut_id: str) -> bool:
+        """Whether the key is down now (:attr:`~tersio.shortcuts.Gesture.held`)."""
+        gesture = self._gestures.get(shortcut_id)
+        return gesture is not None and gesture.held
+
+    def release_loss_modifiers(self, shortcut_id: str) -> frozenset[str]:
+        """None: the portal delivers a key's release whatever comes up first."""
+        return frozenset()
+
+    def reset(self, shortcut_id: str, generation: "int | None" = None) -> bool:
         """Tell one shortcut's gesture that a dictation it reported is over.
 
         Five callers.  A refused start — the microphone would not open, or
@@ -109,8 +119,11 @@ class HotkeyListener:
         a cap-ended dictation leaving the screen (``BoxLeft``), which only
         forgets that key's pending swallow.  And a cap-ended dictation that
         turned out empty (``HeardNothing``, GitHub issue #290), which forgets
-        it the same way.  Never called for a recording the
-        caller means to keep (GitHub issue #70).
+        it the same way.  Never called to end a recording the caller means to
+        keep (GitHub issue #70), except by a ``HoldWasATap``, which takes a
+        short silent hold back so the recording goes on (GitHub issue #694).
+        Returns whether the gesture applied it: ``False`` when a later start
+        had been reported (GitHub issue #733).
 
         *generation* is the one this listener passed to the caller with the
         start being reset (see :meth:`_dispatch`); a later start makes the reset
@@ -118,8 +131,7 @@ class HotkeyListener:
         there.
         """
         gesture = self._gestures.get(shortcut_id)
-        if gesture is not None:
-            gesture.reset(generation)
+        return gesture is not None and gesture.reset(generation)
 
     async def start(self) -> None:
         """Open a shortcuts session and bind the key combination.
@@ -288,18 +300,25 @@ class HotkeyListener:
                 shortcut_id,
                 action,
                 gesture.generation if action == Gesture.START else None,
+                gesture.last_hold_s if action == Gesture.STOP_HOLD else None,
             )
         return None
 
     def _dispatch(
-        self, shortcut_id: str, action: str, generation: "int | None" = None
+        self,
+        shortcut_id: str,
+        action: str,
+        generation: "int | None" = None,
+        hold_s: "float | None" = None,
     ) -> None:
         """Run the caller's handler as its own task, and keep hold of it.
 
         A ``START`` carries the gesture's :attr:`~Gesture.generation`, read
         here — synchronously, in the same step that changed the gesture — in
         :data:`~tersio.shortcuts.START_GENERATION`, so the handler can later say
-        *which* start a reset is about.
+        *which* start a reset is about.  A ``STOP_HOLD`` carries how long the key
+        was down, in :data:`~tersio.shortcuts.HOLD_SECONDS`, so the daemon can
+        tell a hold that is nearly a tap from a real one (GitHub issue #694).
 
         Held onto until it finishes: asyncio keeps only a weak reference to a
         running task, so one that is not stored can be collected mid-flight.
@@ -308,11 +327,13 @@ class HotkeyListener:
         # visible to the handler without a third argument every handler would
         # have to accept.
         token = START_GENERATION.set(generation)
+        hold_token = HOLD_SECONDS.set(hold_s)
         try:
             task = asyncio.get_running_loop().create_task(
                 self._on_gesture(shortcut_id, action)
             )
         finally:
+            HOLD_SECONDS.reset(hold_token)
             START_GENERATION.reset(token)
         self._tasks.add(task)
         task.add_done_callback(self._finished)

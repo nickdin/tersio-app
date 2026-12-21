@@ -1,0 +1,10 @@
+language = "en"
+text = '''hey so the server thing from yesterday is fixed lol, turns out the disk was full. i cleared like 40 GB of old logs from build-07. should be fine now but ill keep an eye on it til friday. ping me if anything breaks again
+- Jonas'''
+instruction = "make this more professional"
+instruction_form = "whisper"
+expect = "revised"
+reply_language = "en"
+keep = [["40 GB"], ["build-07"], ["Friday", "friday"], ["Jonas"]]
+covers = ["must:scope", "must:facts", "must:rewritten-spelling", "must:text-only"]
+note = "A wide instruction rewrites the whole message, spelled and capitalised properly, and keeps the amount, the machine's name and the day."

@@ -72,10 +72,22 @@ from pathlib import Path
 from typing import Any
 
 from tersio.exception_text import exception_message, exception_text
+from tersio.settings_file import (
+    SETTINGS_NESTING_LIMIT,  # noqa: F401 -- re-exported: read from this module
+    ConfigNotUpdatable,
+    SettingsNestedTooDeeply,  # noqa: F401 -- re-exported: read from this module
+    _not_an_object,  # noqa: F401 -- re-exported: read from this module
+    _parse_settings_file,
+    _write_atomically,
+    loads_settings,
+    not_an_object_message,  # noqa: F401 -- re-exported: read from this module
+    what_the_file_holds,
+)
 from tersio.shortcuts import DEFAULT_TRIGGER as _DEFAULT_TRIGGER
 from tersio.shortcuts import DEFAULT_TRIGGER_RAW as _DEFAULT_TRIGGER_RAW
 from tersio.shortcuts import DEFAULT_TRIGGER_MARK as _DEFAULT_TRIGGER_MARK
 from tersio.shortcuts import DEFAULT_TRIGGER_TRANSLATE as _DEFAULT_TRIGGER_TRANSLATE
+from tersio.shortcuts import DEFAULT_TRIGGER_REVISE as _DEFAULT_TRIGGER_REVISE
 from tersio.transcribe import DEFAULT_DETECTING_MODEL as _DEFAULT_DETECTING_MODEL
 from tersio.transcribe import DEFAULT_SWEDISH_MODEL as _DEFAULT_SWEDISH_MODEL
 
@@ -177,7 +189,7 @@ _NUMERIC_FIELDS: dict[str, tuple[type, float, bool]] = {
 # who writes `"paste_into_focused_window": "off"` gets pasting turned ON — the
 # exact setting they were trying to leave alone, and one that puts text into
 # other people's windows.  A non-boolean is refused rather than interpreted.
-_BOOLEAN_FIELDS = ("paste_into_focused_window", "sounds")
+_BOOLEAN_FIELDS = ("paste_into_focused_window", "sounds", "revision_key")
 
 
 # The fields that hold a list of short strings.  Checked for a third version of
@@ -373,73 +385,6 @@ class Repair:
         return f"{self.setting} was {self.refused}: {self.used}"
 
 
-def _write_atomically(path: Path, payload: str) -> None:
-    """Replace *path* with *payload* through a temp file in the same directory.
-
-    A crash mid-write cannot corrupt the file.  The directory is created if it
-    does not exist, with mode 700 — it sits beside the portal restore token,
-    which is a credential (``docs/wayland-input.md``), so the directory is not a
-    place for default permissions.  A failure is logged and raised.
-
-    A *path* that is a symbolic link is written through: the temporary file (and
-    the 700 directory, if one is made) is in the link's target's directory, not
-    beside the link, and replaces the target, so the link stays and the file it
-    points to holds the new text (ticket #380).  A link in a loop is logged and
-    refused with ``OSError``, the link left as it is (ticket #424).
-    """
-    try:
-        # A path that exists or is a link (a dangling one included) is resolved
-        # strictly where it can be: ``Path.resolve()`` no longer raises on a link
-        # loop (Python 3.13), so a loop is caught here by ``os.stat`` and refused
-        # rather than replaced by a plain file.  A dangling link and a first write
-        # with nothing there are resolved non-strictly and created where asked.
-        if path.is_symlink() or path.exists():
-            try:
-                path = path.resolve(strict=True)
-            except FileNotFoundError:
-                path = path.resolve()  # a dangling link: its target gets created
-        else:
-            path = path.resolve()
-    except (OSError, RuntimeError) as exc:  # a link loop, or an unreadable link
-        logger.error("failed to save the config to %s: %s", path, exception_text(exc))
-        raise OSError(f"{path} cannot be resolved: {exc}") from exc
-    directory = path.parent
-    try:
-        directory.mkdir(parents=True, exist_ok=True, mode=0o700)
-        fd, tmp_path = tempfile.mkstemp(dir=directory, prefix=".config_tmp_", suffix=".json")
-        try:
-            with os.fdopen(fd, "w", encoding="utf-8") as fh:
-                fh.write(payload)
-            os.replace(tmp_path, path)
-        except Exception:
-            try:
-                os.unlink(tmp_path)
-            except OSError:
-                pass
-            raise
-    except OSError as exc:
-        logger.error("failed to save the config to %s: %s", path, exception_text(exc))
-        raise
-
-
-class ConfigNotUpdatable(Exception):
-    """The settings file exists and cannot be changed without guessing.
-
-    Its message is read by a person, in the profile window and on the setup
-    command's line, so it is in words and holds a Python class name only where
-    the exception that caused it had no words of its own, when
-    :func:`tersio.exception_text.exception_message` falls back to the class
-    (GitHub issue #434).  What the message leaves out goes to the log instead:
-    ``log_detail`` is the parser's class and message, or the Python type of
-    what the file held, and :func:`refusal_in_log` is the one spelling of both
-    (GitHub issue #458).
-    """
-
-    def __init__(self, message: str, *, log_detail: str | None = None) -> None:
-        super().__init__(message)
-        self.log_detail = log_detail
-
-
 def refusal_in_log(exc: BaseException) -> str:
     """*exc* for a log line: its class and message, then what its message omits.
 
@@ -451,70 +396,6 @@ def refusal_in_log(exc: BaseException) -> str:
     if detail is None and exc.__cause__ is not None:
         detail = exception_text(exc.__cause__)
     return f"{text} ({detail})" if detail else text
-
-
-def what_the_file_holds(data: Any) -> str:
-    """What a person would call *data*, a value that is not a JSON object.
-
-    Never the name of the Python type it was parsed into.
-    """
-    # bool before the numbers: ``True`` is an ``int`` in Python.
-    if isinstance(data, bool):
-        held = "a true-or-false value"
-    elif isinstance(data, (int, float)):
-        held = "a number"
-    elif isinstance(data, str):
-        held = "a piece of text"
-    elif isinstance(data, list):
-        held = "a series of values in square brackets"
-    elif data is None:
-        held = "nothing (null)"
-    else:
-        held = "something that is not an object"
-    return held
-
-
-def not_an_object_message(path: Path, data: Any) -> str:
-    """Say in words that the file at *path* holds *data*, not an object.
-
-    The settings file has to be one JSON object.  *data* is what it held
-    instead (:func:`what_the_file_holds`).  The Python type goes to the log
-    through ``log_detail``.
-    """
-    return (
-        f"{path} is not valid settings: it must hold one object, "
-        f"named entries between curly braces, and holds "
-        f"{what_the_file_holds(data)} instead"
-    )
-
-
-def _not_an_object(path: Path, data: Any) -> ConfigNotUpdatable:
-    """The refusal for a file that parsed to *data*, not an object."""
-    return ConfigNotUpdatable(
-        not_an_object_message(path, data),
-        log_detail=f"the file holds a Python {type(data).__name__}",
-    )
-
-
-def _parse_settings_file(path: Path) -> dict[str, Any]:
-    """The file at *path* as a JSON object, or :class:`ConfigNotUpdatable`.
-
-    One reading for :func:`read_settings_for_update` and the profile reading,
-    so the two say the same thing of the same file (GitHub issue #459).
-    """
-    try:
-        data: Any = json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, ValueError, RecursionError) as exc:
-        # The window's own reading says the same of a file nested too deeply.
-        why = (
-            "it is nested too deeply to be followed"
-            if isinstance(exc, RecursionError)
-            else exception_message(exc)
-        )
-        raise ConfigNotUpdatable(f"{path} could not be read as settings ({why})") from exc
-    if not isinstance(data, dict):
-        raise _not_an_object(path, data)
-    return data
 
 
 def read_settings_for_update(path: Path | None = None) -> dict[str, Any]:
@@ -710,7 +591,7 @@ def edited_profile_entries(
 def _entries_as_written(read_as: str, name: str) -> "tuple[list[Any], list[int]]":
     """The ``profiles`` list in the settings text *read_as* (empty when that is
     no list), and where in it the profiles called *name* are."""
-    entries = json.loads(read_as).get("profiles")
+    entries = loads_settings(read_as).get("profiles")
     if not isinstance(entries, list):
         entries = []
     found = [
@@ -815,13 +696,13 @@ def _unchanged_but_for_the_active_profile(
         same = json.dumps(now, sort_keys=True) == json.dumps(then, sort_keys=True)
     except RecursionError:
         return None
-    return json.loads(text) if same else None
+    return loads_settings(text) if same else None
 
 
 def _settings_object(text: str) -> "dict[str, Any] | None":
     """*text* as a JSON object, or ``None`` when it is not one."""
     try:
-        data = json.loads(text)
+        data = loads_settings(text)
     except (ValueError, RecursionError):
         return None
     return data if isinstance(data, dict) else None
@@ -884,7 +765,7 @@ def write_profiles(
         if data is None:
             raise ConfigChangedOnDisk(changed)
         on_disk = data.get("profiles")
-        read_active = json.loads(read_as).get("active_profile")
+        read_active = loads_settings(read_as).get("active_profile")
         if (
             isinstance(on_disk, list)
             and len(entries) < len(on_disk)
@@ -1014,6 +895,16 @@ class Config:
     # The translate dictation's key (GitHub issue #299): Swedish in, English
     # out.  Same caveat as the others — a first-registration wish only.
     hotkey_translate: str = _DEFAULT_TRIGGER_TRANSLATE
+    # The revision key (GitHub issue #629): revise the marked text by a spoken
+    # instruction.  A first-registration wish only, like the others.
+    hotkey_revise: str = _DEFAULT_TRIGGER_REVISE
+    # Whether the revision key is registered at all (GitHub issue #629).  ON
+    # by default since GitHub issue #640 released the revision, after its
+    # prompt passed its own bench (#631).  `false` claims only the four keys
+    # Tersio claimed before the revision existed, and asks the desktop for
+    # nothing new.  A value that is not a real boolean is refused like
+    # paste_into_focused_window's, and the default (on) is used.
+    revision_key: bool = True
 
     # --- Where a finished dictation goes ---
     # OFF by default, and that default is the whole of GitHub issue #41: a
@@ -1172,11 +1063,12 @@ class Config:
             )
 
         try:
-            data: Any = json.loads(raw)
+            data: Any = loads_settings(raw)
         except json.JSONDecodeError as exc:
             return cls._rescue_unreadable(path, str(exc))
         except RecursionError:
-            # Nested past what the parser can follow: not a file it can read.
+            # Nested past Tersio's own limit, or past what the parser can follow
+            # on a machine whose stack runs out first: not a file it can read.
             return cls._rescue_unreadable(
                 path, "it is nested too deeply to be read as JSON"
             )
@@ -1375,7 +1267,7 @@ class Config:
         if path is None:
             return
         try:
-            data: Any = json.loads(path.read_text(encoding="utf-8"))
+            data: Any = loads_settings(path.read_text(encoding="utf-8"))
             if not isinstance(data, dict):
                 raise ValueError(
                     f"the file contains {type(data).__name__}, not a JSON object"
@@ -1391,7 +1283,7 @@ class Config:
         # ValueError covers JSON that will not parse and bytes that are not
         # UTF-8; TypeError, a value the settings cannot be built from (a list
         # or an object where a profile's name belongs is skipped, #422, and is
-        # not one); RecursionError, JSON nested past what Python will follow.
+        # not one); RecursionError, JSON nested past the limit or what Python will follow.
         except (OSError, ValueError, TypeError, RecursionError) as exc:
             logger.warning(
                 "%s was not read as this dictation began (%s) — keeping the "
@@ -1760,10 +1652,10 @@ class Config:
     #: The hotkey fields in precedence order: an earlier one keeps its key and a
     #: later one gives way.  ``hotkey_cleaned`` is first because cleaned is the
     #: mode nearly every dictation uses, so it is the one a user is most likely
-    #: to have meant; ``hotkey_translate`` is last because it is the newest (issue
-    #: #299) and the one whose loss costs least — a config written before it
-    #: existed must keep every key it already names, and the mark key was there
-    #: first.
+    #: to have meant; ``hotkey_translate`` and ``hotkey_revise`` come last
+    #: because they are the newest (issues #299 and #629), newest last, and the
+    #: ones whose loss costs least — a config written before them existed must
+    #: keep every key it already names, and the mark key was there first.
     #:
     #: **The other half of that reasoning went stale on 2026-08-24 and has been
     #: removed.**  It used to add that ``hotkey_cleaned`` holds "the key Tersio
@@ -1777,6 +1669,7 @@ class Config:
         "hotkey_raw",
         "hotkey_mark_wrong",
         "hotkey_translate",
+        "hotkey_revise",
     )
 
     def _separate_the_hotkeys(self) -> None:

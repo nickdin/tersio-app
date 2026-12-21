@@ -52,7 +52,7 @@ class RealDrawingBox:
         self.shown: list = []
         self.abandon_next = False
 
-    def show(self, text, note, buttons, *, mark=None):  # noqa: ANN001, ANN201
+    def show(self, text, note, buttons, *, mark=None, layout=None):  # noqa: ANN001, ANN201
         self.shown.append((text, note, buttons, mark))
         ticket = box.ShowTicket()
         abandoned = self.abandon_next

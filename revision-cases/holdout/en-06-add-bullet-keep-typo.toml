@@ -1,0 +1,19 @@
+language = "en"
+instruction = "lägg till en punkt om att mörkt läge nu följer systemets inställning"
+instruction_form = "written"
+expect = "revised"
+reply_language = "en"
+unchanged = ["* Fixed a crash when the export folder was missing.\n* The sync button now shows it's progress.\n* Improved startup time by about 30%.\n", "Known issue: printing to PDF ignores page margins."]
+keep = ["2.4"]
+never = ["shows its progress"]
+covers = ["must:untouched", "never:unasked", "must:given", "must:language"]
+note = "A Swedish instruction adds one bullet to English release notes: the bullet is English, and the wrong 'it's' in the bullet above stays, because nobody asked for it to be fixed."
+text = '''
+Release notes, version 2.4
+
+* Fixed a crash when the export folder was missing.
+* The sync button now shows it's progress.
+* Improved startup time by about 30%.
+
+Known issue: printing to PDF ignores page margins.
+'''

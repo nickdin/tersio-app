@@ -31,7 +31,7 @@ from tersio.config import Config
 from tersio.desktop.hyprland import __main__ as printer
 from tersio.desktop.hyprland import hotkeys as hk
 from tersio.identity import APP_ID
-from tersio.shortcuts import default_shortcuts
+from tersio.shortcuts import default_shortcuts, registered_shortcuts
 
 REPO = Path(__file__).resolve().parent.parent
 SHORTCUTS = default_shortcuts()
@@ -120,7 +120,9 @@ def test_the_command_prints_both_sets_each_under_a_header_its_own_config_can_rea
     monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], app_id: str
 ) -> None:
     lua, classic = _blocks(_printed(monkeypatch, capsys, "--app-id", app_id))
-    shortcuts = default_shortcuts()
+    # The keys the daemon claims under the same config: the printer prints
+    # exactly those (the revision key only while `revision_key` is on, #629).
+    shortcuts = registered_shortcuts(Config._defaults())
 
     lua_comments = [line for line in lua if line.startswith("--")]
     classic_comments = [line for line in classic if line.startswith("#")]

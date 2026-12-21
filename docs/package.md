@@ -9,7 +9,7 @@ Arch's convention: a program's private files under `/usr/lib/<name>`, its comman
 ```
 /usr/bin/tersio                  the command: a copy of packaging/tersio, executable
 /usr/lib/tersio/
-    PACKAGE                      the marker (see below); any content, the recipe writes the version
+    PACKAGE                      the marker (see below); the recipe writes the version into it
     venv/                        the sealed copy: the libraries requirements.txt names
     app/                         the program, a copy of the release's files:
         tersio/                      the Python package (python -m tersio runs from here)
@@ -57,7 +57,7 @@ System packages the recipe must depend on (from `install.sh`'s `ARCH_PACKAGES`):
 
 `tersio/road.py` also holds the road's other words: the sentence the sign, the box and the profile window end on when they cannot draw (on this road `yay -S tersio`, never a promise that `tersio install` links anything), the remedy a "library not installed" message ends on (`missing_library_remedy`: on a clone the `pip install -r requirements.txt` line, on this road the rebuild `yay -S tersio`), and the way to run a Tersio module (`cd /usr/lib/tersio/app && /usr/lib/tersio/venv/bin/python -m <module>`, where a clone says `.venv/bin/python -m <module>`).
 
-The recipe writes the marker; without it a package install is read as a clone, and every message names `./run.sh setup`.
+The recipe writes the marker; without it a package install is read as a clone, and every message names `./run.sh setup`. Finding the marker is all the road check needs, so it may hold any content; its text is also the version the tray shows, `v` followed by the text (`tersio.road.package_version`, `tersio.version.installed_description`). An empty or unreadable marker gives `unversioned` in the tray and a line in the log.
 
 ## What the package does not do
 

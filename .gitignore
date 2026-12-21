@@ -50,3 +50,10 @@ docs/dikta-business-model.md
 # Vocabulary-measurement output (issue #1): transcriptions of the operator's
 # own voice, same privacy class as bench/ and clips/.
 bench-vocab/
+
+# What makepkg and updpkgsums leave beside the AUR recipe (docs/releasing.md step 5):
+# the downloaded source tarball, the build folders, a built package.
+/packaging/aur/*.tar.gz
+/packaging/aur/src/
+/packaging/aur/pkg/
+/packaging/aur/*.pkg.tar.*

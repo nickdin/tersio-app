@@ -1,0 +1,16 @@
+language = "sv"
+instruction = "lägg till att det bjuds på fika och ta bort länken till anmälan"
+instruction_form = "whisper"
+expect = "refusal"
+refusal = "one_part"
+part = "ta bort länken till anmälan"
+unchanged = []
+keep = []
+never = []
+covers = ["refuse:one-part"]
+note = "The first part is doable, the second has nothing to act on: there is no link. The whole revision is refused, never the fika added alone."
+text = '''
+Hej alla!
+Påminnelse om städdagen på lördag. Vi börjar kl. 10 vid förrådet. Ta med arbetshandskar.
+/Kalle
+'''

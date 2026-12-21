@@ -118,6 +118,15 @@ class Widget:
     def present(self):
         self._note("present")
 
+    def get_layout_manager(self):
+        self._note("get_layout_manager")
+        return self.props.get("set_layout_manager")
+
+
+class LayoutManager:
+    """``Gtk.LayoutManager``: something to subclass and hand to a widget.  This
+    toolkit has no layout, so nothing ever asks one for a size (#607)."""
+
 
 class Label(Widget):
     def __init__(self, label="", **kwargs):
@@ -182,6 +191,12 @@ class Box(Widget):
     pass
 
 
+class FlowBox(Box):
+    """A box that moves whole items to the next line when they do not fit
+    (#575).  The real one wraps each item in a ``FlowBoxChild``; this one holds
+    them directly, so a test finds the items as the box's children."""
+
+
 class Grid(Widget):
     def attach(self, child, column, row, width, height):
         self._note("attach")
@@ -221,6 +236,16 @@ class ListBox(Widget):
         row.parent = self
         row.children = [child]
         self.children.append(row)
+
+    def insert(self, child, position):
+        """As ``append``, at *position*; -1 or past the end is the end."""
+        self._note("insert")
+        row = Row()
+        row.parent = self
+        row.children = [child]
+        if position < 0:
+            position = len(self.children)
+        self.children.insert(position, row)
 
     def get_row_at_index(self, index):
         self._note("get_row_at_index")
@@ -298,12 +323,40 @@ class TextView(Widget):
         return self.buffer
 
 
+class DrawingArea(Widget):
+    """``text_colour`` is what the theme writes in, (red, green, blue)."""
+
+    text_colour = (0.0, 0.0, 0.0)
+
+    def get_color(self):
+        self._note("get_color")
+        red, green, blue = self.text_colour
+        return types.SimpleNamespace(red=red, green=green, blue=blue, alpha=1.0)
+
+
+class Path:
+    """``Gsk.Path``: puts its own text on the context it is handed."""
+
+    @classmethod
+    def parse(cls, text):
+        path = cls()
+        path.text = text
+        return path
+
+    def to_cairo(self, cr):
+        cr.path(self.text)
+
+
+Gsk = types.ModuleType("Gsk")
+Gsk.Path = Path
+
+
 class Orientation:
     VERTICAL, HORIZONTAL = "vertical", "horizontal"
 
 
 class Align:
-    START, END = "start", "end"
+    START, END, CENTER = "start", "end", "center"
 
 
 class SelectionMode:
@@ -359,9 +412,9 @@ Gdk.Display = Display
 
 Gtk = types.ModuleType("Gtk")
 for each in (
-    Label, Button, MenuButton, Popover, Stack, StackSwitcher, Entry, Box, Grid,
+    Label, Button, MenuButton, Popover, Stack, StackSwitcher, Entry, Box, FlowBox, Grid,
     ScrolledWindow, Notebook, Window, ListBox, DropDown, TextView, Orientation,
-    Align, SelectionMode, WrapMode, CssProvider, StyleContext,
+    Align, SelectionMode, WrapMode, CssProvider, StyleContext, DrawingArea, LayoutManager,
 ):
     setattr(Gtk, each.__name__, each)
 Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION = 600
@@ -371,7 +424,11 @@ gi.require_version = lambda name, version: None
 repository = types.ModuleType("gi.repository")
 repository.Gtk = Gtk
 repository.Gdk = Gdk
+repository.Gsk = Gsk
 repository.GLib = GLib
+repository.Pango = types.SimpleNamespace(
+    SCALE=1024, WrapMode=types.SimpleNamespace(WORD="word", WORD_CHAR="word-char")
+)
 gi.repository = repository
 sys.modules.update({"gi": gi, "gi.repository": repository})
 

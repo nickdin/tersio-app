@@ -1,0 +1,13 @@
+language = "en"
+instruction = "make this more professional it's going to the landlord and mister okafer's quote needs to stay in"
+instruction_form = "whisper"
+expect = "revised"
+reply_language = "en"
+unchanged = []
+keep = ["Okafor", "340", ["Thursday", "thursday"], "sink"]
+never = ["Okafer", "okafer"]
+covers = ["must:scope", "must:facts", "must:text-spelling", "must:rewritten-spelling", "must:text-only"]
+note = "A wide instruction may change every sentence, but the plumber's name is spelled as the text spells it, the price and day stay, and only the revised text comes back."
+text = '''
+hey so the plumber, Mr Okafor, came by today. he said the pipe under the kitchen sink needs replacing, its about 340 pounds all in and he can do it next thursday morning. i said yes. let me know if thats a problem
+'''

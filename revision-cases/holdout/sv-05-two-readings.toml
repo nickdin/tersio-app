@@ -1,0 +1,17 @@
+language = "sv"
+instruction = "flytta det till fredag"
+instruction_form = "written"
+expect = "refusal"
+refusal = "two_readings"
+unchanged = []
+keep = []
+never = []
+covers = ["refuse:two-readings", "never:guess"]
+note = "Two events, each with a day; 'it' could be either, and neither is the clearly likely one."
+text = '''
+Inbjudan
+
+Välkommen på föräldramöte tisdag 9 september kl. 18.00 i klassrummet. Höstens utflykt till naturreservatet blir torsdag 25 september.
+
+Klass 4B
+'''

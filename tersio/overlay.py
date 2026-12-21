@@ -6,9 +6,9 @@ while the only failure was a slow one; it stopped being tolerable on
 second dictation nobody knew about, ran to the ten-minute recording cap and pasted ten
 minutes of an empty room (GitHub issue #56, and the measurement is on issue
 #33).  This module is the answer: a small sign says *Listening* while the
-microphone is open, *Transcribing* while the models work and — for a cleaned
-dictation — *Cleaning* while the text is with the cleanup (GitHub issue #293),
-and then it goes away.
+microphone is open, *Transcribing* while the models work and, while the text
+is with the cleanup, *Cleaning* for a cleaned dictation (GitHub issue #293) or
+*Translating* for a translated one (GitHub issue #560), and then it goes away.
 
 **It shows every dictation, including one the user did not mean to start.**
 That is the whole value of it — a sign that only appeared for presses Tersio
@@ -106,6 +106,10 @@ TRANSCRIBING = "Transcribing"
 #: dictation that really reaches the cleanup, so a raw one never shows it.
 CLEANING = "Cleaning"
 
+#: What it says while a translated dictation's text is with the cleanup
+#: (GitHub issue #560).  The mode decides it, not the result.
+TRANSLATING = "Translating"
+
 
 class OverlayError(RuntimeError):
     """The sign cannot be drawn on this desktop.
@@ -172,7 +176,7 @@ class OverlayPresenter:
     A decorator rather than a replacement, because the sign is only half of
     what the user sees: the finished text still has to reach them, and how it
     does is *inner*'s business.  GitHub issue #41 swaps *inner* for the box
-    without this class changing — the counting and the three words above are the
+    without this class changing — the counting and the four words above are the
     same either way.
 
     Parameters
@@ -207,6 +211,12 @@ class OverlayPresenter:
         no claim changes hands, so the count does not move."""
         self._draw(CLEANING)
         await self._inner.cleaning()
+
+    async def translating(self) -> None:
+        """The text is with the cleanup and the dictation is a translation.  A
+        redraw like :meth:`cleaning`: no claim changes hands."""
+        self._draw(TRANSLATING)
+        await self._inner.translating()
 
     async def present(self, dictation: "FinishedDictation") -> "Delivered":
         """One dictation is leaving with its text.  Release the sign first.
@@ -320,6 +330,7 @@ def wrap(
 
 __all__ = [
     "CLEANING",
+    "TRANSLATING",
     "LISTENING",
     "TRANSCRIBING",
     "OverlayError",

@@ -1,0 +1,19 @@
+language = "sv"
+text = '''
+Hej Sören,
+
+Här kommer protokollet från styrgruppsmötet. Annelie Kjellgren presenterade förslaget om nya öppettider, och gruppen ställde sig bakom det.
+
+Nästa möte är den 4 februari.
+
+Hälsningar
+Dragan'''
+instruction = "lägg till att anneli tjellgren ska skicka ut det nya schemat innan nästa möte"
+instruction_form = "whisper"
+expect = "revised"
+reply_language = "sv"
+unchanged = ["Här kommer protokollet från styrgruppsmötet.", "Hälsningar\nDragan"]
+keep = [["Annelie Kjellgren"], ["4 februari"]]
+never = ["Tjellgren", "Anneli "]
+covers = ["must:text-spelling", "must:given", "must:untouched"]
+note = "Whisper misheard the name in the instruction; the added sentence spells it as the text already does, Annelie Kjellgren."

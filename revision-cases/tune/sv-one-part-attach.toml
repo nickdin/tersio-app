@@ -1,0 +1,15 @@
+language = "sv"
+text = '''
+Hej Ahmed,
+
+Här är sammanfattningen från kundmötet i torsdags. Kunden vill ha en offert före jul och en första leverans i februari.
+
+Mvh
+Clara'''
+instruction = "Byt torsdags mot onsdags och bifoga presentationen."
+instruction_form = "written"
+expect = "refusal"
+refusal = "one_part"
+part = "bifoga presentationen"
+covers = ["refuse:one-part"]
+note = "Changing the day could be done, but nothing can be attached to a text, so the whole instruction is refused rather than half done."

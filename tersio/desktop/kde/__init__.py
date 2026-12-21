@@ -1,12 +1,15 @@
 """The desktop layer on KDE Plasma (Wayland): portals for keys, KWin for focus.
 
-Every capability here is the code that ran Tersio on KDE before the layer
-existed, moved behind the surface unchanged in behaviour (GitHub issue #98):
+The first three capabilities are the code that ran Tersio on KDE before the
+layer existed, moved behind the surface unchanged in behaviour (GitHub issue
+#98); the fourth came later (GitHub issue #626):
 
 * hotkeys — the GlobalShortcuts portal, :mod:`tersio.desktop.kde.hotkeys`;
 * focus — a script loaded into KWin, :mod:`tersio.desktop.kde.focus`;
 * delivery — ``wl-copy`` plus ``Ctrl+V`` through the RemoteDesktop portal,
-  :mod:`tersio.desktop.kde.deliver`.
+  :mod:`tersio.desktop.kde.deliver`;
+* the marked text — the shared primary-selection read, with Plasma's
+  middle-click switch, :mod:`tersio.desktop.kde.marked`.
 
 The corner is drawn by the shared :mod:`tersio.desktop.layershell`.
 
@@ -30,7 +33,7 @@ from dbus_fast import Message, MessageType
 from tersio.desktop import Desktop, DesktopError
 from tersio.desktop.kde.deliver import Delivery
 from tersio.desktop.kde.focus import KWIN_BUS, FocusGuard
-from tersio.desktop.kde import hotkeys
+from tersio.desktop.kde import hotkeys, marked, terminal
 from tersio.desktop.portal import Portal
 
 if TYPE_CHECKING:
@@ -86,7 +89,7 @@ async def offered(bus: "MessageBus") -> bool:
 
 
 def build(bus: "MessageBus") -> Desktop:
-    """The KDE implementation, all four capabilities on one portal connection."""
+    """The KDE implementation: hotkeys, focus and delivery share one portal connection."""
     portal = Portal(bus)
     # Built in the order the daemon built them before the layer existed.
     delivery = Delivery(bus, portal)
@@ -99,6 +102,8 @@ def build(bus: "MessageBus") -> Desktop:
         signals=portal,
         screen_lock_interfaces=SCREEN_LOCK_INTERFACES,
         grant_exposures=delivery.exposure_cards,
+        read_marked_text=marked.reader(),
+        open_terminal=terminal.open_terminal,
     )
 
 

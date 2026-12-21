@@ -1,0 +1,2 @@
+Play while the dictation records: refused, the row says: A dictation is recording, so Play waits. Press it again when it is done.
+Play after the dictation ended: a stream opened

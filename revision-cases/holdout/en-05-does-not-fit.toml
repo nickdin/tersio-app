@@ -1,0 +1,16 @@
+language = "en"
+instruction = "change the meeting time to 3 pm"
+instruction_form = "written"
+expect = "refusal"
+refusal = "does_not_fit"
+unchanged = []
+keep = []
+never = []
+covers = ["refuse:does-not-fit", "never:guess"]
+note = "There is no meeting and no time in the text. Adding one would be guessing."
+text = '''
+Thanks for the lovely dinner on Saturday. The lamb was perfect and the kids haven't stopped talking about the dog. Let's do it again at ours next time.
+
+Love,
+Hanna
+'''

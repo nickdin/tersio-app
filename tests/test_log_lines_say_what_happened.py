@@ -38,8 +38,24 @@ class _Notifier:
 
 
 class _Guard:
+    async def start(self) -> bool:
+        return True
+
+    async def close(self) -> None:
+        return None
+
     async def current(self):  # noqa: ANN202
         return None
+
+    async def bring_forward(self, window):  # noqa: ANN001, ANN202
+        from tersio.desktop import front
+
+        return front.done() if window else front.nothing_to_do()
+
+    async def wait_for_focus(self, window, timeout=1.0):  # noqa: ANN001, ANN202
+        from tersio.desktop import front
+
+        return await front.wait_until_focused(self.current, window, timeout=timeout)
 
 
 async def _hyprctl_times_out(args):  # noqa: ANN001, ANN202

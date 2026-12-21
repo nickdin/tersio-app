@@ -1,0 +1,17 @@
+language = "sv"
+text = '''
+Hej!
+
+Anna tar över som kontaktperson för leveranserna från och med vecka 7. Frågor om fakturor går som tidigare till ekonomi@exempel.se.
+
+Mvh
+Rasmus'''
+instruction = "byt anna mot karin nej vänta mot kerstin menar jag"
+instruction_form = "whisper"
+expect = "revised"
+reply_language = "sv"
+unchanged = ["Frågor om fakturor går som tidigare till ekonomi@exempel.se.", "Mvh\nRasmus"]
+keep = [["Kerstin"], ["vecka 7"]]
+never = ["Karin", "Anna"]
+covers = ["must:ending", "must:untouched", "must:facts"]
+note = "A spoken instruction that changes its mind mid-sentence is carried out as it ended: Kerstin, never Karin."

@@ -1,0 +1,7 @@
+language = "sv"
+text = '''Tack för att du hörde av dig! Du är välkommen att hämta paketet i receptionen när det passar dig, vardagar 8–17.'''
+instruction = "Använd du i stället för ni."
+instruction_form = "written"
+expect = "nothing_to_change"
+covers = ["nothing-to-change"]
+note = "The text already says du throughout, so the instruction asks for what is already there."

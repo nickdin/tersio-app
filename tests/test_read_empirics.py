@@ -317,3 +317,140 @@ def test_the_listing_shows_which_dictations_were_marked(tmp_path: Path) -> None:
 
     assert read_empirics.MARKED_FLAG not in first
     assert read_empirics.MARKED_FLAG in second
+
+
+# ----------------------------------------------------------------------
+# Lines of another kind: neither a dictation nor damage (GitHub issue #641)
+# ----------------------------------------------------------------------
+
+
+def _revision(**overrides) -> str:
+    record = {
+        "timestamp": "2026-08-21T10:01:00.000+02:00",
+        "kind": "revision",
+    }
+    record.update(overrides)
+    return json.dumps(record, ensure_ascii=False) + "\n"
+
+
+def test_a_line_of_another_kind_is_left_out_and_named(tmp_path: Path) -> None:
+    """A revision line is counted apart, by its kind, and never as a dictation.
+
+    The break this catches: an unknown kind read as a dictation (the revision
+    line carrying ``mode`` and ``outcome`` used to pass as one) or as damage
+    (the one without them used to be reported as a torn line).
+    """
+    dictation = "2026-08-21T10:00:00.000+02:00"
+    log = _write(
+        tmp_path / "e.jsonl",
+        _entry(timestamp=dictation),
+        _verdict(dictation, verdict="copied"),
+        _revision(mode="cleaned", outcome="pasted_cleaned"),
+        _revision(),
+    )
+
+    reading = read_empirics.read_log_with_kinds(log)
+
+    assert [entry.timestamp for entry in reading.entries] == [dictation]
+    assert reading.skipped == 0
+    assert dict(reading.other_kinds) == {"revision": 2}
+
+    entries, skipped = read_empirics.read_log(log)
+    assert len(entries) == 1
+    assert skipped == 0
+
+
+def test_a_kind_that_is_not_text_is_a_damaged_line(tmp_path: Path) -> None:
+    """A number or a ``null`` in ``kind`` is damage, as in the mirror's reader.
+
+    The break this catches: such a line, carrying ``mode`` and ``outcome``,
+    read as a dictation, or counted as a left-out kind, which is to say left
+    out without a word about damage.
+    """
+    log = _write(
+        tmp_path / "e.jsonl",
+        _entry(),
+        _entry(timestamp="2026-08-21T10:02:00.000+02:00", kind=7),
+        _entry(timestamp="2026-08-21T10:03:00.000+02:00", kind=None),
+    )
+
+    reading = read_empirics.read_log_with_kinds(log)
+
+    assert [entry.timestamp for entry in reading.entries] == ["2026-08-21T10:00:00.000+02:00"]
+    assert reading.skipped == 2
+    assert not reading.other_kinds
+
+
+def test_a_judgment_that_names_no_dictation_is_damage_not_a_left_out_kind(
+    tmp_path: Path,
+) -> None:
+    """A well-formed ``"verdict"`` line with no ``dictation`` is a damaged line.
+
+    The break this catches: the judgment's own kind counted among the other
+    kinds once its line cannot be read as a judgment, so the damage is said as
+    a harmless left-out line.  (The torn-verdict test above never reaches the
+    kind at all, being torn JSON.)
+    """
+    nameless = json.dumps({"timestamp": "2026-08-21T10:00:01.000+02:00", "kind": "verdict", "verdict": "wrong"}) + "\n"
+    log = _write(tmp_path / "e.jsonl", _entry(), nameless)
+
+    reading = read_empirics.read_log_with_kinds(log)
+
+    assert len(reading.entries) == 1
+    assert reading.skipped == 1
+    assert not reading.other_kinds
+
+
+def test_a_line_of_another_kind_is_counted_whatever_since_says(tmp_path: Path) -> None:
+    """The ``since`` filter chooses dictations; it never hides a left-out kind.
+
+    The break this catches: the filter applied to lines of another kind, which
+    need not carry a timestamp, so one stamped early (or not at all) would
+    vanish from the note.
+    """
+    log = _write(
+        tmp_path / "e.jsonl",
+        _revision(timestamp="2026-08-01T09:00:00.000+02:00"),
+        _revision(timestamp=None),
+        _entry(timestamp="2026-08-21T10:00:00.000+02:00"),
+    )
+
+    reading = read_empirics.read_log_with_kinds(log, since="2026-08-21")
+
+    assert len(reading.entries) == 1
+    assert dict(reading.other_kinds) == {"revision": 2}
+
+
+def test_parse_line_refuses_any_line_that_carries_a_kind() -> None:
+    """A dictation line carries no ``kind``; any line that does is something else.
+
+    The break this catches: ``parse_line`` refusing only ``"verdict"``, so a
+    revision line carrying ``mode`` and ``outcome`` came back as an entry.
+    """
+    line = _revision(mode="cleaned", outcome="pasted_cleaned")
+
+    assert read_empirics.parse_line(line) is None
+
+
+def test_main_names_the_left_out_kind_and_reports_no_damage(tmp_path: Path, capsys) -> None:
+    """The person running the script hears about the revision lines, apart from damage.
+
+    The break this catches: ``main`` reading through ``read_log`` alone, so the
+    left-out lines go unmentioned, or reporting them in the damaged-lines
+    sentence, which would send someone hunting a corruption that is not there.
+    """
+    log = _write(
+        tmp_path / "e.jsonl",
+        _entry(),
+        _revision(mode="cleaned", outcome="pasted_cleaned"),
+    )
+
+    assert read_empirics.main(["--path", str(log)]) == 0
+    captured = capsys.readouterr()
+
+    assert "1 dictations" in captured.out
+    assert (
+        "1 line(s) of a kind this script does not read (“revision”) are not "
+        "dictations and are left out of the counts."
+    ) in captured.err
+    assert "could not be read" not in captured.err

@@ -20,6 +20,7 @@ not exist yet and the two callers must not learn about them when they do::
     listening()     the microphone is open and audio is arriving
     transcribing()  the speech is over and the models are working
     cleaning()      the text is with the cleanup (a cleaned dictation only)
+    translating()   the text is with the cleanup (a translated dictation only)
     present(...)    here is the finished dictation
     ended()         this dictation is over and produced nothing
     recorded(...)   the line that dictation was written to the log as
@@ -71,9 +72,10 @@ the user's sentence with it.  Two rules follow, and both are held by the
 callers rather than by any presenter:
 
 * :meth:`~Presenter.listening`, :meth:`~Presenter.transcribing`,
-  :meth:`~Presenter.cleaning` and :meth:`~Presenter.ended` raising costs a sign
-  on screen and nothing else — :mod:`tersio.daemon` catches it for the first
-  two, :mod:`tersio.pipeline` for the last two.
+  :meth:`~Presenter.cleaning`, :meth:`~Presenter.translating` and
+  :meth:`~Presenter.ended` raising costs a sign on screen and nothing else —
+  :mod:`tersio.daemon` catches it for the first two, :mod:`tersio.pipeline` for
+  the last three.
 * :meth:`~Presenter.present` raising costs the paste but not the text —
   :mod:`tersio.pipeline` puts the text on the clipboard and says so.  That is
   the row GitHub issue #38 adds to the error-tolerance table.
@@ -273,7 +275,8 @@ class Delivered(NamedTuple):
     included, and is therefore the ordinary case (GitHub issue #85).  It
     becomes the log's ``delivered_window``.  On a pasted dictation it differs
     from that dictation's ``target_window`` exactly when the focus guard fired;
-    on every other road both are empty, and ``tersio/emplog.py`` says what a
+    on every other road ``delivered_window`` is empty while ``target_window``
+    holds the window read at the press, and ``tersio/emplog.py`` says what a
     reading of the log may conclude from each.
 
     *unchecked* is set on a paste that **went through** with no focus reading
@@ -315,6 +318,16 @@ class Presenter(Protocol):
         dictation that really reaches the cleanup (GitHub issue #293).  It
         claims nothing: the dictation already told :meth:`listening` still owes
         exactly one ending.
+        """
+        ...
+
+    async def translating(self) -> None:
+        """The text is with the cleanup, and the dictation is a translation.
+
+        Said instead of :meth:`cleaning`, never beside it, by
+        :func:`tersio.pipeline.process` for ``MODE_TRANSLATED`` (GitHub issue
+        #560).  It names the mode, decided before the cleanup answers, and
+        claims nothing about the result.
         """
         ...
 
@@ -394,6 +407,10 @@ class PastingPresenter:
         """Nothing on screen, for the same reason as :meth:`listening`."""
         logger.debug("cleaning")
 
+    async def translating(self) -> None:
+        """Nothing on screen, for the same reason as :meth:`listening`."""
+        logger.debug("translating")
+
     async def present(self, dictation: FinishedDictation) -> Delivered:
         """Paste the text, or leave it on the clipboard if focus has moved.
 
@@ -414,19 +431,42 @@ class PastingPresenter:
         """
         text = dictation.text
         target_window = dictation.target_window
-        current: "Window | None" = None
-        if self._focus is not None and target_window is not None:
-            current = await self._focus.current()  # type: ignore[attr-defined]
-
-        if current is not None and current != target_window:
+        current, moved = await self.focus_moved(target_window)
+        if moved:
             logger.info(
                 "focus moved from %r to %r — leaving the text on the clipboard rather "
                 "than pasting it into the wrong window",
                 target_window.describe() if target_window else None,
-                current.describe(),
+                current.describe() if current else None,
             )
             return await to_clipboard(text, self._delivery, window=current)
 
+        return await self.paste(text, current)
+
+    async def window_now(self) -> "Window | None":
+        """The window focused now: ``None`` with no guard, or no reading."""
+        if self._focus is None:
+            return None
+        return await self._focus.current()  # type: ignore[attr-defined]
+
+    async def focus_moved(
+        self, target_window: "Window | None"
+    ) -> "tuple[Window | None, bool]":
+        """The guard's decision: the window read now, and whether to withhold.
+
+        Only two known and different windows withhold; every missing fact means
+        paste (:meth:`present`).  Nothing is read without a *target_window*.
+        The revision asks this too (GitHub issue #637), so there is one guard.
+        """
+        current = None if target_window is None else await self.window_now()
+        return current, current is not None and current != target_window
+
+    async def paste(self, text: str, current: "Window | None") -> Delivered:
+        """Send *text* to the focused window, :meth:`focus_moved` having said it may.
+
+        *current* is the reading that said so.  Never raises for a delivery that
+        failed: the answer says what happened.
+        """
         try:
             await self._delivery.deliver(text)
         except DeliveryError as exc:

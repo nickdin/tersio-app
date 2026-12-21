@@ -1,14 +1,19 @@
 """Which version of Tersio is running, as the tray menu says it.
 
 Versions are git tags, ``v0.1.0`` onwards.  The running version is read **once**,
-at start-up, from the git description of the folder the source sits in, and the
-answer is a line of words the tray shows greyed out so that a bug report can name
-it.  Nothing here touches the network and nothing looks for a newer version.
+at start-up, and the answer is a line of words the tray shows greyed out so that
+a bug report can name it.  Nothing here touches the network and nothing looks for
+a newer version.
 
-The description is read through an injected *reader* so a test decides what git
-said.  The reader answers the text ``git describe --tags`` printed, or ``None``
-when it could not say (no tag exists, git is missing, the folder is not a
-checkout).  Three answers, three lines, never a blank:
+The road decides where it is read from.  On the package road the package writes
+its version into the ``PACKAGE`` marker beside its program, and that is the
+version (``0.1.0`` becomes ``v0.1.0``).  An empty or unreadable marker gives
+*unversioned*.  On a clone it is the git description of the source folder.
+
+The git description is read through an injected *reader* so a test decides what
+git said.  The reader answers the text ``git describe --tags`` printed, or
+``None`` when it could not say (no tag exists, git is missing, the folder is not
+a checkout).  Three answers, three lines, never a blank:
 
 * a bare tag (``v0.1.0``)                → ``v0.1.0``
 * a description past a tag (``v0.1.0-3-gabc1234``) → ``v0.1.0 (changed since)``
@@ -23,6 +28,7 @@ import subprocess
 from collections.abc import Callable
 from pathlib import Path
 
+from tersio import road
 from tersio.exception_text import exception_text
 
 logger = logging.getLogger(__name__)
@@ -80,15 +86,35 @@ def version_line(described: str | None) -> str:
     return text
 
 
-def running_version(reader: Reader | None = None) -> str:
+def installed_description(source: Path | None = None) -> str | None:
+    """The package's version as a tag (``v0.1.0``), or git's description on a clone.
+
+    On the package road the folder is not a checkout, so the version is the
+    one the package wrote beside its program.  An empty or unreadable marker
+    answers ``None`` (*unversioned*) and is logged.
+    """
+    packaged = road.package_version(source)
+    if packaged is None:
+        return git_description()
+    if not packaged:
+        logger.info(
+            "version: the package marker holds no version "
+            "(empty, or unreadable and logged by tersio.road)"
+        )
+        return None
+    return f"v{packaged}"
+
+
+def running_version(reader: Reader | None = None, source: Path | None = None) -> str:
     """Ask *reader* exactly once and return the menu's version words.
 
-    With no *reader*, :func:`git_description` is looked up **now**, not when
-    this function was defined, so a test can replace it.  A reader that raises
+    With no *reader*, the road decides (:func:`installed_description`; *source*
+    is a file inside the package, for tests) and :func:`git_description` is
+    looked up **now**, not when this function was defined, so a test can replace it.  A reader that raises
     gives *unversioned* and a log line: the version is a greyed-out line in a
     menu, and nothing about reading it may stop Tersio.
     """
-    ask = reader if reader is not None else git_description
+    ask = reader if reader is not None else (lambda: installed_description(source))
     try:
         described = ask()
     except Exception as exc:  # noqa: BLE001 — see above

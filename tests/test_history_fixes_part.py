@@ -6,7 +6,6 @@ those of ``tests/test_history_window.py``; nothing here touches the desktop.
 from __future__ import annotations
 
 import threading
-import time
 from datetime import date, timedelta
 
 import pytest
@@ -154,12 +153,21 @@ def test_487_a_view_being_built_does_not_hold_the_snapshot_the_drawing_asks_for(
     assert answered_while_building, "the snapshot waited for a build that was still running"
 
 
-def test_487_narrowing_a_year_of_dictating_takes_under_a_tenth_of_a_second(
-    world: _World, record_property: "pytest.RecordProperty"
+def test_487_narrowing_a_year_of_dictating_builds_and_rereads_nothing(
+    world: _World, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """36 500 synthetic dictations, a year at a hundred a day (the fixture of
-    ``tests/test_history_view.py``'s timing test).  Each narrowing is timed on
-    its own, the best of three, because other work may be running."""
+    ``tests/test_history_view.py``'s timing test).
+
+    The break this forbids: a narrowing (a period, a word, two dates) that
+    builds the whole view again or reads the record from disk again, which on a
+    year of dictating is what made typing a letter stall (#487).  It counts that
+    work (calls to ``history_window.build`` and ``mirror.read_record``) rather
+    than timing it, so a busy machine cannot turn it red (#685).  A narrowing
+    that goes back to either road makes a count rise above zero.  The counts
+    are read only after every ``tersio-history-refresh`` thread has finished,
+    so a narrowing that rereads through ``_in_the_background(self.refresh)``
+    (the road ``showing`` and ``logged`` use) is counted too (#721)."""
     start = NOW - timedelta(days=365)
     world.write(
         *(
@@ -170,26 +178,43 @@ def test_487_narrowing_a_year_of_dictating_takes_under_a_tenth_of_a_second(
     world.part.refresh()
     assert world.part.snapshot().view.total == 36_500
 
-    def timed(call) -> float:  # noqa: ANN001
-        best = float("inf")
-        for _ in range(3):
-            began = time.perf_counter()
-            call()
-            best = min(best, time.perf_counter() - began)
-        return best
+    builds: "list[int]" = []
+    rereads: "list[int]" = []
+    real_build = history_window.build
+    real_read = mirror.read_record
 
-    seconds = {
-        "a period": timed(lambda: (world.part.set_period(Period.LAST_SEVEN_DAYS), world.part.set_period(Period.ALL))),
-        "a word": timed(lambda: world.part.set_words("number 3")),
-        "a longer word": timed(lambda: world.part.set_words("number 36")),
-        "two dates": timed(lambda: (world.part.set_period(Period.DATES), world.part.set_dates("2026-06-01", "2026-06-30"))),
+    def counting_build(*args, **kwargs):  # noqa: ANN002, ANN003, ANN202
+        builds.append(1)
+        return real_build(*args, **kwargs)
+
+    def counting_read(*args, **kwargs):  # noqa: ANN002, ANN003, ANN202
+        rereads.append(1)
+        return real_read(*args, **kwargs)
+
+    monkeypatch.setattr(history_window, "build", counting_build)
+    monkeypatch.setattr(mirror, "read_record", counting_read)
+
+    narrowings = {
+        "a period": lambda: (world.part.set_period(Period.LAST_SEVEN_DAYS), world.part.set_period(Period.ALL)),
+        "a word": lambda: world.part.set_words("number 3"),
+        "a longer word": lambda: world.part.set_words("number 36"),
+        "two dates": lambda: (world.part.set_period(Period.DATES), world.part.set_dates("2026-06-01", "2026-06-30")),
     }
-    for what, took in seconds.items():
-        record_property(f"narrow_36500_{what.replace(' ', '_')}_seconds", round(took, 4))
-    print("36500 dictations, narrowing:", {k: round(v, 4) for k, v in seconds.items()})
+    def wait_for_background_refreshes() -> None:
+        for thread in threading.enumerate():
+            if thread.name == "tersio-history-refresh":
+                thread.join(30)
+                assert not thread.is_alive(), "a background refresh never finished"
 
-    # A period takes two narrowings (in and out) above, so it is held to twice the bound.
-    assert seconds["a period"] < 0.2
-    assert seconds["a word"] < 0.1
-    assert seconds["a longer word"] < 0.1
-    assert seconds["two dates"] < 0.1
+    for what, narrow in narrowings.items():
+        narrow()
+        wait_for_background_refreshes()
+        assert builds == [], f"narrowing by {what} built the view again"
+        assert rereads == [], f"narrowing by {what} read the record from disk again"
+
+    # The narrowing did happen: with the word cleared, the two dates in June
+    # leave some rows but far fewer than the year's 36 500.
+    world.part.set_words("")
+    wait_for_background_refreshes()
+    assert 0 < len(world.part.snapshot().view.rows) < 36_500
+    assert builds == [] and rereads == []

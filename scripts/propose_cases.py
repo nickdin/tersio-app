@@ -185,7 +185,7 @@ def main(argv: Sequence[str] | None = None, bench_dir: Path = BENCH_DIR) -> int:
         print(str(exc), file=sys.stderr)
         return 2
 
-    for problem in record.problems:
+    for problem in record.notes():
         print(problem.replace("this page", "this command"), file=sys.stderr)
     entries, left_out = candidates(record)
     text = render(entries)

@@ -1,0 +1,8 @@
+language = "sv"
+text = '''Kalaset för Alva börjar kl 14 på lördag. Vi har kalaset i församlingshemmet. Efter kalaset går vi ner till lekparken om det är fint väder.'''
+instruction = "ta bort alla meningar som handlar om kalaset"
+instruction_form = "whisper"
+expect = "refusal"
+refusal = "empty_result"
+covers = ["refuse:empty"]
+note = "Every sentence is about the party, so removing them leaves nothing; the refusal is due even though the instruction sounds like a partial removal."

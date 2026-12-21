@@ -122,7 +122,14 @@ import logging
 from pathlib import Path
 from typing import TYPE_CHECKING, NamedTuple, Protocol
 
-from tersio.cleanup import CleanupUnavailable
+from tersio.cleanup import (
+    CleanupUnavailable,
+    REMEDY_OWN_SERVER_PASSWORD,
+    REMEDY_SETUP,
+    off_keys_words,
+    remedy_own_server_password,
+    remedy_setup,
+)
 from tersio.card_failure import CardFailure, card_failure_label
 from tersio.config import (
     ProfileGone,
@@ -130,6 +137,8 @@ from tersio.config import (
     refusal_in_log,
     write_active_profile,
 )
+from tersio import road
+from tersio.desktop import DesktopError
 from tersio.exception_text import exception_text
 from tersio.microphone_fallback import MicrophoneFallback, fallback_words
 from tersio.recording_state import RecordingState
@@ -218,18 +227,29 @@ PAUSED_TOOLTIP = "Tersio — paused. The hotkeys do nothing until you resume."
 #: because "cleaned dictation is off" on its own reads as "Tersio is off" to
 #: somebody who is not thinking about the cleaned and translate hotkeys at that moment.  The
 #: remedy is added after it by :attr:`Tray.tooltip`, from the state itself.
-CLEANUP_OFF_TOOLTIP = (
-    "Tersio — ready, but cleaned dictation is off, and so is the translate key. "
-    "Raw dictation works as usual."
-)
+#: The three places that say cleaned dictation is off are functions of whether
+#: the revision key is switched on (GitHub issue #639); each constant is the
+#: wording with it off.
+def cleanup_off_tooltip(revision_key: bool) -> str:
+    return (
+        f"Tersio — ready, but cleaned dictation is off, {off_keys_words(revision_key)}. "
+        "Raw dictation works as usual."
+    )
+
+
+CLEANUP_OFF_TOOLTIP = cleanup_off_tooltip(False)
 
 #: Both at once.  Two sentences rather than one, because they are two
 #: independent things that happen to be true together, and a reader who fixes
 #: one has to be told the other is still there.
-PAUSED_AND_CLEANUP_OFF_TOOLTIP = (
-    "Tersio — paused. The hotkeys do nothing until you resume. "
-    "Cleaned dictation is off as well, and so is the translate key."
-)
+def paused_and_cleanup_off_tooltip(revision_key: bool) -> str:
+    return (
+        "Tersio — paused. The hotkeys do nothing until you resume. "
+        f"Cleaned dictation is off as well, {off_keys_words(revision_key)}."
+    )
+
+
+PAUSED_AND_CLEANUP_OFF_TOOLTIP = paused_and_cleanup_off_tooltip(False)
 
 PAUSE_LABEL = "Pause"
 RESUME_LABEL = "Resume"
@@ -237,29 +257,43 @@ QUIT_LABEL = "Quit"
 #: The entry that ends a running recording (GitHub issue #279): the way out for
 #: a dictation whose own key went silent.  Shown only while one runs.
 FINISH_LABEL = "Finish the dictation"
+#: And the same entry while what is being recorded is a revision's instruction
+#: (GitHub issue #639).
+FINISH_INSTRUCTION_LABEL = "Finish the instruction"
 
 #: The hover's first sentence while a recording runs and Tersio is neither
 #: paused nor without its cleanup key (GitHub issue #291), in place of
 #: :data:`RUNNING_TOOLTIP`, whose "press a dictation hotkey to talk" is false
-#: at that moment.
-RECORDING_TOOLTIP = (
-    "Tersio — recording. Finish it with the same hotkey, "
-    f"or with {FINISH_LABEL} in this menu."
-)
+#: at that moment.  It names the menu entry that is there to click.
+def recording_tooltip(finish_label: str) -> str:
+    return (
+        "Tersio — recording. Finish it with the same hotkey, "
+        f"or with {finish_label} in this menu."
+    )
+
 
 #: The same news when the first sentence has to stay a paused or cleanup-off
 #: one: it follows that sentence and its remedy, ahead of the fault lines.  The
 #: cleanup-off sentence keeps its "ready" there on purpose — it is about the
 #: key, and the note right after it says what the microphone is doing.
-RECORDING_NOTE = (
-    "A recording is running: finish it with the same hotkey, "
-    f"or with {FINISH_LABEL} in this menu."
-)
+def recording_note(finish_label: str) -> str:
+    return (
+        "A recording is running: finish it with the same hotkey, "
+        f"or with {finish_label} in this menu."
+    )
+
+
+RECORDING_TOOLTIP = recording_tooltip(FINISH_LABEL)
+RECORDING_NOTE = recording_note(FINISH_LABEL)
 
 #: The first half of the line the menu carries while cleaned dictation is off.
 #: The second half is the remedy, which arrives already phrased — see
 #: :func:`cleanup_off_label`.
-CLEANUP_OFF_LABEL = "Cleaned dictation is off, and so is the translate key"
+CLEANUP_OFF_LABEL = f"Cleaned dictation is off, {off_keys_words(False)}"
+
+#: The same first half while the revision key is on, which it is by default
+#: (GitHub issue #640): the menu names the revision key as off too.
+CLEANUP_OFF_REVISION_LABEL = f"Cleaned dictation is off, {off_keys_words(True)}"
 
 #: How long the panel is kept waiting while the key is looked up again on a
 #: menu opening.  A bound rather than a measurement: with a key stored the
@@ -277,12 +311,35 @@ MENU_ASK_TIMEOUT_S = 1.0
 #: ``0`` is reserved: the protocol uses it for the root of the menu.
 PAUSE_ITEM = 1
 QUIT_ITEM = 2
-#: The line that says cleaned dictation is off.  It is in the menu only while
-#: that is true, and it is never enabled — there is nothing for a click to do,
-#: and a clickable entry that did nothing would be worse than a label.  It has
-#: a number of its own anyway, because every entry the protocol carries needs
-#: one and reusing another entry's would send its clicks to the wrong place.
+#: The line about cleaned dictation being off.  It is in the menu only while
+#: that is true.  **With a terminal opener wired it is the clickable
+#: :data:`SET_UP_CLEANUP_LABEL`** (GitHub issue #699), which starts the running
+#: road's setup command in a terminal; **without one it is the greyed statement**
+#: naming that command, because a clickable entry that did nothing would be worse
+#: than a label.  It has one number either way, because every entry the protocol
+#: carries needs one and reusing another entry's would send its clicks to the
+#: wrong place.
 CLEANUP_ITEM = 3
+SET_UP_CLEANUP_LABEL = "Set up cleanup…"
+
+
+def setup_repairs(remedy: str) -> bool:
+    """Whether the setup command is what *remedy* tells the user to run (#724).
+
+    Only those remedies get the clickable :data:`SET_UP_CLEANUP_LABEL`: no key
+    stored yet (:func:`tersio.cleanup.remedy_setup`) and the own server's
+    password (:func:`tersio.cleanup.remedy_own_server_password`, which the
+    remedy carries as its opening words).  A locked keyring, a mistyped
+    ``cleanup_provider`` or ``cleanup_address`` and a missing library are
+    repaired elsewhere, and setup would repeat the failure, so those keep the
+    greyed line that names their own fix.
+    """
+    # Each in the running road's words and in the script road's constant: a
+    # remedy is phrased where the error is made, which may be before the road
+    # is read, and either spelling means setup.
+    return remedy in (remedy_setup(), REMEDY_SETUP) or remedy.startswith(
+        (remedy_own_server_password(), REMEDY_OWN_SERVER_PASSWORD)
+    )
 #: The line that says some hotkeys have no keyboard shortcut yet (GitHub issue #136).  Like
 #: :data:`CLEANUP_ITEM` it is a statement, never enabled, present only while
 #: it is true, and numbered on its own so no click can reach another entry.
@@ -431,15 +488,16 @@ def _running_loop_or_none() -> "asyncio.AbstractEventLoop | None":
         return None
 
 
-def cleanup_off_label(remedy: str) -> str:
+def cleanup_off_label(remedy: str, *, revision_key: bool = False) -> str:
     """The menu's one line about a missing key: what is off, and what to do.
 
     *remedy* arrives already phrased from
     :attr:`tersio.cleanup.CleanupUnavailable.remedy`, which is what keeps the
     two ways of having no key apart — nothing stored yet, and a keyring that
-    could not be asked — without this module knowing they are two.
+    could not be asked — without this module knowing they are two.  With
+    *revision_key* on, the revision key is named as off too.
     """
-    return f"{CLEANUP_OFF_LABEL} — {remedy}"
+    return f"Cleaned dictation is off, {off_keys_words(revision_key)} — {remedy}"
 
 
 def missing_hotkeys_label(missing: "MissingHotkeys") -> str:
@@ -735,6 +793,19 @@ class Tray:
         Ends the running recording, :meth:`tersio.daemon.Dictation.finish_from_tray`.
         A click starts it as a task and returns at once, because the ending
         takes the whole pipeline.  ``None`` is a tray with no such entry.
+    revision_key:
+        Whether the revision key is switched on, so that the words about a
+        missing cleanup key name it (GitHub issue #639).
+    open_terminal:
+        The desktop's way to open a terminal running a command
+        (:attr:`tersio.desktop.Desktop.open_terminal`, GitHub issue #699).
+        Blocking, so a click calls it on a thread; raises
+        :class:`tersio.desktop.DesktopError` when no terminal can be started.
+        With it, the cleanup-off line is the clickable *Set up cleanup…*;
+        ``None`` leaves the greyed statement.
+    say:
+        Raises a message card (:meth:`tersio.notify.Notifier.say`), told when
+        no terminal can be opened and given the command to copy.  Never raises.
     """
 
     def __init__(
@@ -757,7 +828,13 @@ class Tray:
         recording: RecordingState | None = None,
         finish: "Callable[[], Awaitable[object]] | None" = None,
         open_history: "Callable[[], object] | None" = None,
+        revision_key: bool = False,
+        open_terminal: "Callable[[str, Path | None], None] | None" = None,
+        say: "Callable[[str], Awaitable[object]] | None" = None,
     ) -> None:
+        self._revision_key = revision_key
+        self._open_terminal = open_terminal
+        self._say = say
         #: The sentence to show while pasting is on and the wrong-window check
         #: is off (GitHub issue #247), or ``None`` when there is nothing to say.
         #: Words rather than a flag, and handed over rather than decided here:
@@ -896,6 +973,14 @@ class Tray:
         return TITLE
 
     @property
+    def _finish_label(self) -> str:
+        """What the entry that ends the running recording is called: the daemon
+        says whether it is a dictation or a revision's instruction."""
+        if self._recording.instruction:
+            return FINISH_INSTRUCTION_LABEL
+        return FINISH_LABEL
+
+    @property
     def tooltip(self) -> str:
         """What the hover says right now.
 
@@ -909,13 +994,15 @@ class Tray:
         if remedy is None:
             words = PAUSED_TOOLTIP if self.paused else RUNNING_TOOLTIP
         else:
-            words = PAUSED_AND_CLEANUP_OFF_TOOLTIP if self.paused else CLEANUP_OFF_TOOLTIP
-            words = f"{words} {remedy}."
+            off_words = (
+                paused_and_cleanup_off_tooltip if self.paused else cleanup_off_tooltip
+            )
+            words = f"{off_words(self._revision_key)} {remedy}."
         if self._recording.running:
             if words == RUNNING_TOOLTIP:
-                words = RECORDING_TOOLTIP
+                words = recording_tooltip(self._finish_label)
             else:
-                words = f"{words} {RECORDING_NOTE}"
+                words = f"{words} {recording_note(self._finish_label)}"
         if self._missing_hotkeys is not None:
             words = f"{words} {missing_hotkeys_label(self._missing_hotkeys)}"
         if self._microphone.missing is not None:
@@ -934,28 +1021,37 @@ class Tray:
         for the state — and being readable for the state is half of what this
         icon is for.
 
-        **The line about a missing key is first and is not clickable.**  First
-        because it is news and the other two are always there; not clickable
-        because there is nothing here for a click to do — storing a key is
-        the running road's setup command (``./run.sh setup``, or ``tersio setup`` on the package road), and :mod:`tersio.setup_cli` is the one thing in
-        Tersio that ever writes to the secret store.  A menu entry that
-        launched a terminal would be a second way to store a key and the first
-        one to fall behind (GitHub issue #95).
+        **The line about a missing key is first, and clickable when a terminal
+        opener is wired** (GitHub issue #699): *Set up cleanup…* starts the
+        running road's setup command in a terminal.  Storing a key is still
+        only that command (``./run.sh setup``, or ``tersio setup`` on the
+        package road), and :mod:`tersio.setup_cli` is the one thing in Tersio
+        that ever writes to the secret store: the tray starts it and never
+        asks for or holds a key (ADR-0016).  Without an opener the line is the
+        greyed statement naming the command.
 
         **The other fault lines follow it, greyed out too**: the hotkeys that
         have no key (GitHub issue #136) and, while the chosen microphone is
         missing and the system default is in use, the microphone line (issue
         #57).  Then, only while a recording runs, *Finish the dictation* (issue
-        #279) — shown paused or not, and not a fault line.  Then *Pause* or
+        #279), or *Finish the instruction* while a revision's instruction is
+        heard (issue #639) — shown paused or not, and not a fault line.  Then *Pause* or
         *Resume*, *How often Tersio gets it right…*, *Profiles…*, *History…*, one
         entry per profile with the active one marked (issue #353), the version, and *Quit*.
         """
         remedy = self._cleanup.remedy
-        entries = (
-            ()
-            if remedy is None
-            else (MenuItem(CLEANUP_ITEM, cleanup_off_label(remedy), enabled=False),)
-        )
+        if remedy is None:
+            entries = ()
+        elif self._open_terminal is not None and setup_repairs(remedy):
+            entries = (MenuItem(CLEANUP_ITEM, SET_UP_CLEANUP_LABEL),)
+        else:
+            entries = (
+                MenuItem(
+                    CLEANUP_ITEM,
+                    cleanup_off_label(remedy, revision_key=self._revision_key),
+                    enabled=False,
+                ),
+            )
         if self._missing_hotkeys is not None:
             entries = (
                 *entries,
@@ -990,7 +1086,7 @@ class Tray:
         # greyed lines above; it sits directly above Pause, the first entry that
         # is always clickable, and is there only while a recording runs.
         if self._recording.running and self._finish is not None:
-            entries = (*entries, MenuItem(FINISH_ITEM, FINISH_LABEL))
+            entries = (*entries, MenuItem(FINISH_ITEM, self._finish_label))
         # Between Pause and Quit: the entries before Pause are news about a
         # fault, and an existing test reads ``menu()[0]`` as Pause once none is
         # left, so the mirror joins the always-there entries rather than the news.
@@ -1155,8 +1251,18 @@ class Tray:
             await self._show_profiles(self._open_profiles)
         elif item_id == HISTORY_ITEM and self._open_history is not None:
             await self._show_history(self._open_history)
+        elif (
+            item_id == CLEANUP_ITEM
+            and self._open_terminal is not None
+            and self._cleanup.remedy is not None
+            and setup_repairs(self._cleanup.remedy)
+        ):
+            await self._set_up_cleanup(self._open_terminal)
         elif item_id == FINISH_ITEM and self._finish is not None:
-            logger.info("finishing the running dictation, asked from the tray menu")
+            logger.info(
+                "finishing the running %s, asked from the tray menu",
+                "instruction" if self._recording.instruction else "dictation",
+            )
             task = asyncio.ensure_future(self._finish())
             self._finishing.add(task)
             task.add_done_callback(self._finish_done)
@@ -1255,6 +1361,32 @@ class Tray:
         except Exception as exc:  # noqa: BLE001 — a menu click never raises
             logger.error("the history could not be opened: %s", exception_text(exc))
 
+    async def _set_up_cleanup(
+        self, open_terminal: "Callable[[str, Path | None], None]"
+    ) -> None:
+        """Open a terminal running the setup command; a card with the command if not.
+
+        The command and the folder it runs from are the running road's
+        (:mod:`tersio.road`), read now.  **A terminal that cannot be opened is
+        never a click that did nothing**: the card says so and gives the command
+        to copy, written so that pasting it into any terminal works.
+        """
+        command = road.setup_command()
+        try:
+            await asyncio.to_thread(open_terminal, command, road.setup_folder())
+        except DesktopError as exc:
+            logger.error("setup could not be opened in a terminal: %s", exception_text(exc))
+            message = (
+                f"Tersio could not open a terminal ({exception_text(exc)}). "
+                f"To set up cleanup, run this in a terminal yourself: {road.setup_command_to_copy()}"
+            )
+            if self._say is not None:
+                await self._say(message)
+        except Exception as exc:  # noqa: BLE001 — a menu click never raises
+            logger.error("setup could not be opened in a terminal: %s", exception_text(exc))
+        else:
+            logger.info("setup opened in a terminal, from the tray menu")
+
     async def close(self) -> None:
         """Take the icon off the panel.  Harmless when there never was one."""
         # A menu-opening check still waiting on the secret store has nothing
@@ -1339,7 +1471,10 @@ class Tray:
         """
         paused = "paused" if self.paused else "listening"
         if not self._cleanup.available:
-            return f"{paused}, and cleaned dictation is off, and so is the translate key"
+            return (
+                f"{paused}, and cleaned dictation is off, "
+                f"{off_keys_words(self._revision_key)}"
+            )
         return paused
 
 
@@ -1380,6 +1515,9 @@ async def build(
     recording: RecordingState | None = None,
     finish: "Callable[[], Awaitable[object]] | None" = None,
     open_history: "Callable[[], object] | None" = None,
+    revision_key: bool = False,
+    open_terminal: "Callable[[str, Path | None], None] | None" = None,
+    say: "Callable[[str], Awaitable[object]] | None" = None,
     icon: Icon | None = None,
 ) -> Tray:
     """Put Tersio's icon on the panel, or say why it is not there.
@@ -1408,6 +1546,9 @@ async def build(
         paste_guard=paste_guard,
         recording=recording,
         finish=finish,
+        revision_key=revision_key,
+        open_terminal=open_terminal,
+        say=say,
     )
 
     if icon is None:
@@ -1449,8 +1590,11 @@ async def build(
 __all__ = [
     "CLEANUP_ITEM",
     "CLEANUP_OFF_ICON",
+    "SET_UP_CLEANUP_LABEL",
+    "setup_repairs",
     "CLEANUP_OFF_LABEL",
     "CLEANUP_OFF_TOOLTIP",
+    "FINISH_INSTRUCTION_LABEL",
     "MENU_ASK_TIMEOUT_S",
     "MIRROR_ITEM",
     "MICROPHONE_ITEM",
@@ -1486,5 +1630,9 @@ __all__ = [
     "TrayError",
     "build",
     "cleanup_off_label",
+    "cleanup_off_tooltip",
     "missing_hotkeys_label",
+    "paused_and_cleanup_off_tooltip",
+    "recording_note",
+    "recording_tooltip",
 ]

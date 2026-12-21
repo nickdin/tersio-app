@@ -57,8 +57,8 @@ What was left behind, and why:
   no such interface (``docs/plans/2026-08-19-tersio-v1-plan.md`` § Out of
   scope).  Level metering was left out for the same reason and has since come
   back in a much smaller form: :class:`tersio.microphone_level.MicrophoneLevel`
-  is one number, written by the callback and read by the sign's bars (GitHub
-  issue #403).
+  is one number, written by the callback and read by the sign's bars and the
+  box's instruction field (GitHub issues #403 and #633).
 
 What was kept, because it is not Windows-specific and each line of it was paid
 for by a real failure in Dikta:
@@ -945,6 +945,49 @@ class Recorder:
             len(audio) / self._sample_rate,
             len(audio),
         )
+        return audio
+
+    def audio_so_far(self) -> np.ndarray | None:
+        """A copy of what has been recorded so far, without stopping anything.
+
+        GitHub issue #694: a short hold of a dictating key is checked for speech
+        before it is allowed to end the recording, and the check must not stop
+        the microphone, change the readiness gate, or touch the buffer the audio
+        thread is filling.  Takes ``_frames_lock`` and nothing else — never
+        ``_state_lock``, which :meth:`stop` may be holding — and only to copy the
+        list of blocks; the joining and the conversion run outside it.
+
+        Returns
+        -------
+        np.ndarray | None
+            Shape ``(N,)``, dtype float32, at :attr:`sample_rate`, converted
+            from :attr:`capture_rate` as :meth:`stop` does.  ``None`` when
+            nothing is recording or no block has arrived yet.  Unlike
+            :meth:`stop` it does not look for a microphone that died or for
+            exact zeros: a run of zeros is silence to the check, which is the
+            answer it would give.
+
+        Raises
+        ------
+        RecorderError
+            The audio was captured at another rate and could not be converted
+            (:mod:`tersio.resample`); the caller ends the press as an ordinary
+            hold.
+        """
+        with self._frames_lock:
+            if not self._capturing.is_set() or not self._frames:
+                return None
+            frames = list(self._frames)
+            captured_at = self._capture_rate
+        audio = np.concatenate(frames, axis=0).flatten()
+        if captured_at is not None and captured_at != self._sample_rate:
+            try:
+                audio = resample.to_rate(audio, captured_at, self._sample_rate)
+            except resample.ResampleError as exc:
+                raise RecorderError(
+                    f"the recording so far was made at {captured_at} Hz and could "
+                    f"not be converted to {self._sample_rate} Hz: {exc}"
+                ) from exc
         return audio
 
     def close(self) -> None:

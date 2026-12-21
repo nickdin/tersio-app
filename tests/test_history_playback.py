@@ -8,6 +8,7 @@ another program.
 """
 from __future__ import annotations
 
+import asyncio
 import logging
 import os
 import subprocess
@@ -20,6 +21,7 @@ from pathlib import Path
 import numpy as np
 import pytest
 
+from test_daemon import CLEANED_KEY, FakeRecorder, _dictation
 from tests.test_history_window import (  # noqa: F401 — the fixtures are used by name
     EARLIER,
     NOW,
@@ -29,10 +31,12 @@ from tests.test_history_window import (  # noqa: F401 — the fixtures are used 
     loop,
     world,
 )
-from tersio import audiostore, history_window, mirror, sounds
+from tersio import audiostore, history_window, mirror, pipeline, sounds
+from tersio.audio import RecorderError
 from tersio.history_window import HistoryPart
 from tersio.playback import Playback
 from tersio.recording_state import RecordingState
+from tersio.shortcuts import Gesture
 
 LATER = EARLIER + timedelta(minutes=5)
 
@@ -608,6 +612,58 @@ def test_a_recording_that_exists_and_cannot_be_read_says_it_could_not_be_read(
     assert "it could not be read" in caplog.text, "logged too"
 
 
+@pytest.mark.parametrize(
+    ("error", "shown", "logged"),
+    [
+        (
+            lambda path: PermissionError(13, "Permission denied", str(path)),
+            "The recording could not be played — it could not be read (Permission denied)",
+            "[Errno 13] Permission denied",
+        ),
+        # A read that fails once the file is open names no file.
+        (
+            lambda path: OSError(5, "Input/output error"),
+            "The recording could not be played — it could not be read (Input/output error)",
+            "[Errno 5] Input/output error",
+        ),
+        # No short reason of the system's: only the error's own text, path and all.
+        (
+            lambda path: OSError(f"cannot read {path}"),
+            "The recording could not be played — it could not be read",
+            "cannot read ",
+        ),
+    ],
+    ids=["refused", "names-no-file", "no-short-reason"],
+)
+def test_an_unreadable_recording_gives_a_short_reason_on_its_row_and_the_whole_error_in_the_log(
+    world: _World,
+    card: _Card,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+    error,  # noqa: ANN001
+    shown: str,
+    logged: str,
+) -> None:
+    """Breaks it forbids (#607): the error number or the file path in the words
+    the row shows, and the path or the full error missing from the log because
+    the log was written from those same words."""
+    world.write(_line(EARLIER, "the sentence"))
+    kept = _keep(world, EARLIER)
+
+    def refuse(*_args: object, **_kwargs: object) -> None:
+        raise error(kept)
+
+    monkeypatch.setattr(wave, "open", refuse)
+    part = _part(world, Playback(background=_in_line))
+
+    with caplog.at_level(logging.ERROR):
+        part.play(_stamp(EARLIER))
+
+    assert part.snapshot().play_failure == (_stamp(EARLIER), shown)
+    assert str(kept) in caplog.text
+    assert logged in caplog.text
+
+
 # ---------------------------------------------------------------------------
 # #547: the trap itself
 # ---------------------------------------------------------------------------
@@ -692,3 +748,280 @@ def test_play_works_again_when_the_dictation_is_over_and_the_refusal_goes(
     snap = part.snapshot()
     assert snap.playing == _stamp(EARLIER)
     assert snap.play_failure is None
+
+
+# ---------------------------------------------------------------------------
+# #554: the refusal goes by itself when the recording ends
+# ---------------------------------------------------------------------------
+
+
+def test_the_refusal_goes_by_itself_when_the_dictation_that_caused_it_ends(
+    world: _World, card: _Card
+) -> None:
+    """Break it forbids: the refusal outlives the recording — the row goes on
+    saying a dictation is recording after it has ended, until the next press.
+    The expected value is written from the ticket: no failure on the row, and
+    the window told so it draws again."""
+    world.write(_line(EARLIER, "the sentence"))
+    _keep(world, EARLIER)
+    recording = RecordingState()
+    recording.set_running(True)
+    part = _part(world, Playback(background=_in_line), recording)
+    told: "list[str]" = []
+    part.watch(lambda: told.append("changed"))
+    part.play(_stamp(EARLIER))
+    assert part.snapshot().play_failure is not None
+    told.clear()
+
+    recording.set_running(False)
+
+    assert part.snapshot().play_failure is None
+    assert told, "the window must be told, or the row is not drawn again"
+
+
+def test_the_end_of_a_recording_leaves_an_unrelated_play_failure_in_place(
+    world: _World, card: _Card
+) -> None:
+    """Break it forbids: the end of a recording wipes an unrelated failure — a
+    listener that clears every failure, so "The recording could not be played"
+    disappears because some dictation ended."""
+    world.write(_line(EARLIER, "the sentence"))
+    _keep(world, EARLIER)
+    card.refused = OSError("no card")
+    recording = RecordingState()
+    part = _part(world, Playback(background=_in_line), recording)
+    part.play(_stamp(EARLIER))
+    before = part.snapshot().play_failure
+    assert before is not None and "no card" in before[1]
+    recording.set_running(True)
+
+    recording.set_running(False)
+
+    assert part.snapshot().play_failure == before
+
+
+# ---------------------------------------------------------------------------
+# #550: no Play while a dictation begins; behaviour around a started one is as before
+# ---------------------------------------------------------------------------
+
+GOLDEN_AROUND_A_STARTED_DICTATION = (
+    Path(__file__).parent / "goldens" / "550-play-around-a-started-dictation.txt"
+)
+
+
+def _play_around_a_started_dictation(
+    world: _World, card: _Card, monkeypatch: pytest.MonkeyPatch
+) -> str:
+    """One line per *Play* press around a dictation whose microphone opens at
+    once, written from what the part showed: the refusal's words, or that a
+    stream opened.  The dictation is the daemon's real ``Dictation`` and the
+    part and the dictation share one ``RecordingState``."""
+    world.write(_line(EARLIER, "the sentence"))
+    _keep(world, EARLIER)
+    recording = RecordingState()
+    player = Playback(background=_in_line)
+    part = _part(world, player, recording)
+    dictation, _, _, _, fake_process = _dictation(recording=recording, playback=player)
+    monkeypatch.setattr(pipeline, "process", fake_process)
+    lines: "list[str]" = []
+
+    def press(what: str) -> None:
+        streams = len(card.streams)
+        part.play(_stamp(EARLIER))
+        failure = part.snapshot().play_failure
+        if failure is not None:
+            lines.append(f"{what}: refused, the row says: {failure[1]}")
+        elif len(card.streams) == streams + 1:
+            lines.append(f"{what}: a stream opened")
+        else:
+            lines.append(f"{what}: nothing happened")
+
+    async def drive() -> None:
+        await dictation.on_gesture(CLEANED_KEY, Gesture.START)
+        press("Play while the dictation records")
+        await dictation.on_gesture(CLEANED_KEY, Gesture.STOP_HOLD)
+        press("Play after the dictation ended")
+
+    asyncio.run(drive())
+    return "\n".join(lines) + "\n"
+
+
+def test_play_around_a_dictation_that_started_is_as_it_was_before_550(
+    world: _World, card: _Card, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A guard, not evidence of a change: box 3 of #550 says that after a
+    successful start *Play* is refused while the dictation records and accepted
+    after it ends.  The whole sequence, driven through the daemon's real
+    ``Dictation``, is compared to the output the base (before #550) wrote to
+    ``tests/goldens/550-play-around-a-started-dictation.txt``.  The break it
+    catches is the new state refusing too much (a *Play* refused after the
+    dictation ended) or too little (accepted while it records)."""
+    got = _play_around_a_started_dictation(world, card, monkeypatch)
+
+    assert got == GOLDEN_AROUND_A_STARTED_DICTATION.read_text()
+
+
+class _OpeningMicrophone(FakeRecorder):
+    """A recorder whose ``start`` is the microphone opening: it says it has
+    begun (``opening``), waits until the test lets it go (``let_it_finish``),
+    and then succeeds or raises the error it was given."""
+
+    def __init__(self, start_error: "Exception | None" = None) -> None:
+        super().__init__()
+        self._error_when_it_ends = start_error
+        self.opening = threading.Event()
+        self.let_it_finish = threading.Event()
+
+    def start(self) -> None:
+        self.opening.set()
+        assert self.let_it_finish.wait(timeout=10), "the test never let the microphone finish"
+        if self._error_when_it_ends is not None:
+            raise self._error_when_it_ends
+        self.starts += 1
+
+
+async def _until_the_microphone_is_opening(recorder: _OpeningMicrophone) -> None:
+    for _ in range(5000):
+        if recorder.opening.is_set():
+            return
+        await asyncio.sleep(0.001)
+    raise AssertionError("the dictation never reached the microphone")
+
+
+def test_play_pressed_while_the_microphone_is_opening_opens_no_stream_and_says_so_on_the_row(
+    world: _World, card: _Card, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Break it forbids (#550): the state going up only after ``Recorder.start``
+    returned, so a *Play* pressed while the microphone opens plays into it.
+    *Play* is pressed only while ``Recorder.start`` blocks, which is after the
+    player's stop; the window before the stop is the next test's.  The microphone here is held open by an
+    event and *Play* is pressed while it is; the expected values are the
+    ticket's: no stream, and the existing recording-in-progress words on the
+    row."""
+    world.write(_line(EARLIER, "the sentence"))
+    _keep(world, EARLIER)
+    recording = RecordingState()
+    player = Playback(background=_in_line)
+    part = _part(world, player, recording)
+    recorder = _OpeningMicrophone()
+    dictation, *_ = _dictation(recording=recording, playback=player, recorder=recorder)
+    seen: dict = {}
+
+    async def drive() -> None:
+        began = asyncio.ensure_future(dictation.on_gesture(CLEANED_KEY, Gesture.START))
+        await _until_the_microphone_is_opening(recorder)
+        part.play(_stamp(EARLIER))
+        seen["streams"] = len(card.streams)
+        seen["failure"] = part.snapshot().play_failure
+        seen["playing"] = part.snapshot().playing
+        recorder.let_it_finish.set()
+        await began
+
+    asyncio.run(drive())
+
+    assert seen["streams"] == 0
+    assert seen["playing"] is None
+    assert seen["failure"] == (_stamp(EARLIER), "A dictation is recording, so Play waits. Press it again when it is done.")
+
+
+def test_play_works_again_after_a_dictation_whose_microphone_would_not_open(
+    world: _World, card: _Card, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Break it forbids (#550): a failed start (``RecorderError``) that leaves
+    the beginning state raised, so *Play* stays refused for ever and the row
+    keeps saying a dictation is recording.  *Play* is pressed once during the
+    opening (refused), the start then fails, and the row must have no refusal
+    and *Play* pressed again must open a stream."""
+    world.write(_line(EARLIER, "the sentence"))
+    _keep(world, EARLIER)
+    recording = RecordingState()
+    player = Playback(background=_in_line)
+    part = _part(world, player, recording)
+    recorder = _OpeningMicrophone(start_error=RecorderError("no card"))
+    dictation, *_ = _dictation(recording=recording, playback=player, recorder=recorder)
+    seen: dict = {}
+
+    async def drive() -> None:
+        began = asyncio.ensure_future(dictation.on_gesture(CLEANED_KEY, Gesture.START))
+        await _until_the_microphone_is_opening(recorder)
+        part.play(_stamp(EARLIER))
+        seen["during"] = part.snapshot().play_failure
+        recorder.let_it_finish.set()
+        await began
+        seen["after_the_failure"] = part.snapshot().play_failure
+        part.play(_stamp(EARLIER))
+        seen["streams"] = len(card.streams)
+        seen["playing"] = part.snapshot().playing
+
+    asyncio.run(drive())
+
+    assert seen["during"] is not None, "the refusal during the opening is the other test's box"
+    assert seen["after_the_failure"] is None
+    assert seen["streams"] == 1
+    assert seen["playing"] == _stamp(EARLIER)
+
+
+class _SlowFocus:
+    """A focus reader whose ``current`` waits until the test lets it answer.
+    It stands for the focus read at the top of ``Dictation._begin_locked``,
+    which comes before the player's stop."""
+
+    def __init__(self) -> None:
+        self.reading = asyncio.Event()
+        self.let_it_answer = asyncio.Event()
+
+    async def start(self) -> bool:
+        return True
+
+    async def close(self) -> None:
+        return None
+
+    async def current(self):  # noqa: ANN201
+        self.reading.set()
+        await self.let_it_answer.wait()
+        return None
+
+    async def bring_forward(self, window):  # noqa: ANN001, ANN201
+        from tersio.desktop import front
+
+        return front.done() if window else front.nothing_to_do()
+
+    async def wait_for_focus(self, window, timeout=1.0):  # noqa: ANN001, ANN201
+        from tersio.desktop import front
+
+        return await front.wait_until_focused(self.current, window, timeout=timeout)
+
+
+def test_play_pressed_while_the_focus_is_read_before_the_players_stop_opens_no_stream_and_says_so_on_the_row(
+    world: _World, card: _Card, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Break it forbids (#550, #565): the beginning being raised only after the
+    player's stop (for instance just above ``Recorder.start``), so a *Play*
+    pressed after the stop and before the microphone opens starts a stream the
+    stop has already passed.  The dictation is held at the focus read, which
+    comes before the stop; *Play* is pressed there, and the expected values are
+    the ticket's: no stream, and the recording-in-progress words on the row."""
+    world.write(_line(EARLIER, "the sentence"))
+    _keep(world, EARLIER)
+    recording = RecordingState()
+    player = Playback(background=_in_line)
+    part = _part(world, player, recording)
+    focus = _SlowFocus()
+    dictation, *_ = _dictation(recording=recording, playback=player, focus=focus)
+    seen: dict = {}
+
+    async def drive() -> None:
+        began = asyncio.ensure_future(dictation.on_gesture(CLEANED_KEY, Gesture.START))
+        await asyncio.wait_for(focus.reading.wait(), timeout=10)
+        part.play(_stamp(EARLIER))
+        seen["streams"] = len(card.streams)
+        seen["failure"] = part.snapshot().play_failure
+        seen["playing"] = part.snapshot().playing
+        focus.let_it_answer.set()
+        await began
+
+    asyncio.run(drive())
+
+    assert seen["streams"] == 0
+    assert seen["playing"] is None
+    assert seen["failure"] == (_stamp(EARLIER), "A dictation is recording, so Play waits. Press it again when it is done.")

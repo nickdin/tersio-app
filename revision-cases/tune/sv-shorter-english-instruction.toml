@@ -1,0 +1,15 @@
+language = "sv"
+text = '''
+Hej grannar!
+
+Som ni kanske har märkt har det varit mycket oväsen i trapphuset de senaste veckorna. Det beror på att hissen byts ut, och arbetet kommer att pågå till och med den 12 mars. Under den tiden går det tyvärr inte att använda hissen alls. Om ni behöver hjälp att bära upp tunga saker kan ni ringa styrelsen på 070-123 45 67, så försöker vi ordna det.
+
+Tack för ert tålamod!
+Styrelsen, Brf Linden'''
+instruction = "Make it shorter."
+instruction_form = "written"
+expect = "revised"
+reply_language = "sv"
+keep = [["12 mars"], ["070-123 45 67"], ["Brf Linden"]]
+covers = ["must:language", "must:scope", "must:facts", "must:text-only"]
+note = "An English instruction to shorten a Swedish notice gives back a shorter Swedish notice that still has the end date, the phone number and the sender."

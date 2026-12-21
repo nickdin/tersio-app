@@ -38,7 +38,7 @@ from tersio.present import Delivered, FinishedDictation
 from tersio.transcribe import Transcription
 from tersio.tray import PAUSE_ITEM, QUIT_ITEM
 
-CLEANED_KEY, RAW_KEY, MARK_KEY, TRANSLATE_KEY = (s.id for s in default_shortcuts())
+CLEANED_KEY, RAW_KEY, MARK_KEY, TRANSLATE_KEY, _REVISE_KEY = (s.id for s in default_shortcuts())
 
 #: How long the driver waits for the run to reach a state it needs.  A bound
 #: rather than a measurement: nothing here waits for anything real, so spending
@@ -94,6 +94,11 @@ class FakePresenter:
         self.states: list[str] = []
         self.shown: list[FinishedDictation] = []
 
+    def standing_box_to_put_away(self):  # noqa: ANN201
+        """The box surface a dictation press asks with pasting off: none stands
+        here (GitHub issues #723, #725)."""
+        return None
+
     async def listening(self) -> None:
         self.states.append("listening")
 
@@ -101,6 +106,9 @@ class FakePresenter:
         self.states.append("transcribing")
 
     async def cleaning(self) -> None:
+        return None
+
+    async def translating(self) -> None:
         return None
 
     async def present(self, dictation: FinishedDictation) -> Delivered:
@@ -148,6 +156,16 @@ class FakeFocusGuard:
 
     async def current(self):  # noqa: ANN202
         return None
+
+    async def bring_forward(self, window):  # noqa: ANN001, ANN202
+        from tersio.desktop import front
+
+        return front.done() if window else front.nothing_to_do()
+
+    async def wait_for_focus(self, window, timeout=1.0):  # noqa: ANN001, ANN202
+        from tersio.desktop import front
+
+        return await front.wait_until_focused(self.current, window, timeout=timeout)
 
 
 class FakeNotifier:
@@ -656,15 +674,18 @@ def test_the_menu_then_names_the_command_that_fixes_it(
 ) -> None:
     """"Says what is wrong and what to do", and a left click opens the menu.
 
-    The command is ``./run.sh setup`` — the one thing in Tersio that ever
-    writes a key (GitHub issue #95).  The menu names it and does not offer to
-    run it: a second way to store a key would be the first one to fall behind.
+    The fix is the running road's setup command — the one thing in Tersio that
+    ever writes a key (GitHub issue #95).  Since issue #699 the menu line is a
+    clickable *Set up cleanup…* that starts it in a terminal (the click itself
+    is ``tests/test_tray_set_up_cleanup.py``); the command's own words are in
+    the tooltip.
     """
     async def look(started: _Started) -> None:
         first = started.trays[0].menu()[0]
         assert first.id == tray.CLEANUP_ITEM
-        assert "setup" in first.label
-        assert first.enabled is False
+        assert first.label == tray.SET_UP_CLEANUP_LABEL
+        assert first.enabled is True
+        assert "setup" in started.trays[0].tooltip
 
     _run_until_the_icon_is_up(monkeypatch, look, cleanup=_no_key())
 

@@ -9,10 +9,9 @@
 # `cairo`, the GTK bindings, come from Arch and are linked in, as ./install.sh does.
 # Nothing here starts, stops or restarts Tersio (tersio.install says what to do).
 #
-# A release is not finished until this file names its tag. The release rulebook,
-# docs/releasing.md, does not carry that step yet: #470 writes it. The step is:
-# raise pkgver, reset pkgrel to 1, run `updpkgsums`, regenerate .SRCINFO with
-# `makepkg --printsrcinfo > .SRCINFO`, and delete the `_unreleased` line below.
+# A release is not finished until this file names its tag, here and in the AUR
+# repository: docs/releasing.md step 5 says how, and its last section says when
+# to raise pkgrel because Arch moved to a new Python version.
 
 pkgname=tersio
 pkgver=0.1.0
@@ -34,14 +33,11 @@ options=('!strip')
 source=("$pkgname-$pkgver.tar.gz::$url/archive/refs/tags/v$pkgver.tar.gz"
         'tersio.install'
         'io.github.nickdin.Tersio.desktop')
-# PLACEHOLDER until the first release made for the package: `updpkgsums` pins the
-# tarball's real checksum (#470's release step runs it). While the checksum is a
-# placeholder this recipe cannot build, and says so: `_unreleased` is set, and the
-# recipe's test fails on a placeholder without it and on a real digest with it.
-_unreleased=yes
-sha256sums=('0000000000000000000000000000000000000000000000000000000000000000'
-            'SKIP'
-            'SKIP')
+# Pinned by `updpkgsums` in docs/releasing.md step 5 at every release: the tag's
+# tarball first, then the two files that sit beside this recipe.
+sha256sums=('e1f5ff0a886fe1b071317b09ae77fb2e68c3c80a012da12bcc4ffc183e6462cc'
+            '2907c9d3836c978b85f56f6441302d4a1847871c16da5857d372ec851c6354b5'
+            'b190ad976e4de1c0c5c4481b16be2fd278f89fb104340a79be9f169c2700a936')
 
 _lib=/usr/lib/tersio
 _app_id=io.github.nickdin.Tersio

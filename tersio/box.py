@@ -190,7 +190,9 @@ takes the box down, because the user has said they do not want the text.
 call to the drawing, safe from any thread, so :meth:`BoxPresenter._dismiss`
 runs on the spot on the drawing's own thread.  That is not a shortcut: it means
 the way out still works during shutdown, which is the one moment the copy
-button's road back to the loop is gone (GitHub issue #83, below).
+button's road back to the loop is gone (GitHub issue #83, below).  **Over a
+revision's box standing on the box's own text it does go to the loop**: *Dismiss*
+and Escape draw that text back, and that draw is the loop's (GitHub issue #636).
 
 How tall it gets
 ----------------
@@ -233,7 +235,7 @@ import functools
 import logging
 import threading
 from contextvars import ContextVar
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import TYPE_CHECKING, Protocol
 
 from tersio import road
@@ -244,14 +246,17 @@ from tersio.emplog import (
     VERDICT_WRONG,
 )
 from tersio.exception_text import exception_text
+from tersio.loop_crossing import why_the_loop_cannot_take_it
 from tersio.present import Delivered, to_clipboard
 from tersio.verdict import Marker
+from tersio.word_changes import WordChanges
 
 if TYPE_CHECKING:
-    from collections.abc import Callable
+    from tersio.microphone_level import MicrophoneLevel
+    from collections.abc import Awaitable, Callable
     from concurrent.futures import Future
 
-    from tersio.desktop import Delivery
+    from tersio.desktop import Delivery, Window
     from tersio.notify import Notifier
     from tersio.present import FinishedDictation
 
@@ -406,26 +411,88 @@ WHEN_THE_BOX_LEAVES: "ContextVar[Callable[[], None] | None]" = ContextVar(
 )
 
 
-def _why_the_loop_cannot_take_it(loop: asyncio.AbstractEventLoop) -> str | None:
-    """Name the reason Tersio's event loop would not run this, or ``None``.
+@dataclass(frozen=True)
+class Layout:
+    """How one box is laid out, for a box that is not a dictation's.
 
-    Two states, and the second is the one that was invisible until GitHub issue
-    #83.  ``run_coroutine_threadsafe`` refuses a **closed** loop loudly, with a
-    ``RuntimeError`` — but a loop that has been *stopped* and not yet closed
-    accepts the work and simply never runs it.  Measured on this machine on
-    Python 3.13: ``accepted, no RuntimeError, done=False``.  During Quit that
-    window is where a copy press disappears without a sound.
+    GitHub issue #629.  A dictation's box is drawn exactly as it always was,
+    and :class:`BoxPresenter` passes no layout for one; a revision's box asks
+    for a different arrangement of the same parts, and this says which.  The
+    drawing decides nothing from it but what to show.
 
-    Asked from the drawing's thread while the loop runs on another, so the
-    answer is a moment old by the time it is used.  That is why the crossing
-    below still catches ``RuntimeError`` as well: this narrows the silence, it
-    does not close it.
+    Attributes
+    ----------
+    editable:
+        Whether the text can be typed in.  The picked-up text at a revision's
+        press cannot; a revised text can, as a dictation's can.
+    wrong:
+        Whether :data:`WRONG` is on the row.
+    copy:
+        Whether :data:`COPY` is on the row.
+    field:
+        The instruction field's words, under the text, or ``None`` for no
+        field (spec #624 § The box).
+    escape_dismisses:
+        Whether Escape is handed on as :attr:`Buttons.dismiss`.  A revision's
+        box, and the box of a dictation or a revised text brought back from
+        under one (GitHub issue #636): a dictation's own box has never
+        answered Escape, and the revision does not change dictation.
     """
-    if loop.is_closed():
-        return "Tersio's event loop is closed"
-    if not loop.is_running():
-        return "Tersio's event loop has stopped"
-    return None
+
+    editable: bool = True
+    wrong: bool = True
+    copy: bool = True
+    #: A revision's result only (GitHub issue #634): what differs from the
+    #: picked-up text, and the instruction as heard or typed.
+    changes: "WordChanges | None" = None
+    instruction: str | None = None
+    field: str | None = None
+    escape_dismisses: bool = False
+    #: **The box's one message place** (GitHub issue #635, spec #624 § The
+    #: box): Tersio's own words under the text, where a revised text would have
+    #: come, or ``None``.  Today refusals and failures use it.
+    message: str | None = None
+    #: The instruction kept in the field after a message, ``None`` for a box
+    #: that keeps none.
+    kept_line: str | None = None
+
+
+#: The instruction field's words while the instruction is heard (spec #624
+#: § The box).  The field takes typing too (GitHub issue #632).
+INSTRUCTION_FIELD = "Listening. Or type the instruction"
+#: A revision's stages that the field shows a moving graphic for (GitHub issue
+#: #633), and the word that goes with each.  *Listening*'s is the field's
+#: placeholder.
+PROGRESS_LISTENING = "listening"
+PROGRESS_TRANSCRIBING = "transcribing"
+PROGRESS_REVISING = "revising"
+PROGRESS_WORDS = {
+    PROGRESS_LISTENING: INSTRUCTION_FIELD,
+    PROGRESS_TRANSCRIBING: "Transcribing",
+    PROGRESS_REVISING: "Revising",
+}
+#: Shown in the field from the first typed character (spec #624 story 21).
+TYPED_INSTRUCTION_HINT = "Enter sends"
+#: The note under the picked-up text at a revision's press (spec #624 story 4).
+MARKED_TEXT_NOTE = "Marked text · {count} words"
+#: A revision's box at the press: the picked-up text, not editable, *Dismiss*
+#: only, and the instruction field.
+REVISION_OPENING = Layout(
+    editable=False,
+    wrong=False,
+    copy=False,
+    field=INSTRUCTION_FIELD,
+    escape_dismisses=True,
+)
+#: A revision's result: the revised text, editable, *Dismiss* and *Copy*
+#: (spec #624 § The box: the row is the note, *Show changes*, *Dismiss*,
+#: *Copy*).  :meth:`BoxPresenter.present_revision` adds what changed and the
+#: instruction, which bring *Show changes* with them.
+REVISION_RESULT = Layout(wrong=False, escape_dismisses=True)
+#: The result's note and button (spec #624 § The box): fixed words.
+CHANGES_NOTE = "{new} new or changed · {removed} removed"
+SHOW_CHANGES = "Show changes"
+HIDE_CHANGES = "Hide changes"
 
 
 class BoxError(RuntimeError):
@@ -614,6 +681,73 @@ class Buttons:
     wrong: "Callable[[], None]"
     dismiss: "Callable[[], None]"
     gone: "Callable[[], None]" = lambda: None
+    #: The instruction field's three (GitHub issue #632), on a revision's box
+    #: at the press only.  ``may_type`` answers on the drawing's thread whether
+    #: the field takes a character now; ``typed`` is the first character
+    #: accepted, with the function the flow calls from any thread when it does
+    #: not take it after all; ``entered`` is Enter, with the line in the field.
+    may_type: "Callable[..., bool]" = lambda _modifiers=None, paste=False: True
+    typed: "Callable[..., None]" = lambda _refused=None: None
+    entered: "Callable[[str], None]" = lambda _line: None
+    #: A copy key with a selection in the field (GitHub issue #648).
+    copy_typed: "Callable[[str], None]" = lambda _selection: None
+    #: The field's line after a change the field accepted (GitHub issue #666).
+    changed: "Callable[[str], None]" = lambda _line: None
+
+
+@dataclass(frozen=True)
+class TypedInstructionHooks:
+    """What the revision's flow wants to hear from the instruction field.
+
+    GitHub issue #632.  The ones of :class:`Buttons` of the same names, each
+    called from the drawing's own thread.
+    """
+
+    may_type: "Callable[..., bool]"
+    typed: "Callable[..., None]"
+    entered: "Callable[[str], None]"
+    changed: "Callable[[str], None]" = lambda _line: None
+
+
+#: How long a revision of the box's text waits for that box's line in the record
+#: before it writes its own with no pointer (GitHub issue #636).  The line is
+#: written seconds after the box goes up; this is only a bound.
+BOX_TEXT_LINE_WAIT_S = 15.0
+
+
+@dataclass(eq=False)
+class BoxTextToRevise:
+    """The standing box's text, taken to be revised (GitHub issue #636).
+
+    Read from the drawing at the revision key's press, and kept while the
+    revision's box stands over the box it came from, so that Escape can bring
+    that box back as it was.  **Nothing about it is judged until it is really
+    gone**: replaced by the revised text or by another box, or put away.
+    """
+
+    #: What the field holds, the user's own corrections included.
+    text: str
+    #: Which box it was read from.
+    number: int
+    #: That box's line in the record, resolved by :meth:`BoxPresenter.recorded`.
+    line: "asyncio.Future[str | None]"
+    #: What that box was shown with: a copy is compared against this, so a
+    #: corrected text brought back is still filed ``edited``.
+    shown: str
+    note: str
+    mark: "str | None"
+    layout: "Layout | None"
+    #: Set once Escape or *Dismiss* has asked for the box back.
+    coming_back: bool = False
+    #: The window the box's text was spoken (or revised) into, read at that
+    #: press (GitHub issue #711); ``None`` when it could not be read.  A revision
+    #: of this text inherits it, and Escape gives it back to the box.
+    window: "Window | None" = None
+
+    @property
+    def stamp(self) -> "str | None":
+        """The box's line, or ``None`` while it is not written."""
+        return self.line.result() if self.line.done() else None
 
 
 class ShowTicket:
@@ -710,18 +844,29 @@ class ShowTicket:
 
 
 class Box(Protocol):
-    """The drawing, reduced to the two things this module needs.
+    """The drawing, reduced to what this module needs: showing a box, reading
+    the field's text (GitHub issue #636), and the revision's progress graphic.
 
-    Both are synchronous and both must be cheap — they are called from the
+    Each is synchronous and each must be cheap — they are called from the
     event loop that serves D-Bus, and anything that waits there stops the
     hotkeys answering.  :class:`tersio.desktop.layershell.GtkBox` satisfies that by
     queueing the work for the GTK thread and returning immediately.
     """
 
     def show(
-        self, text: str, note: str, buttons: Buttons, *, mark: str | None = None
+        self,
+        text: str,
+        note: str,
+        buttons: Buttons,
+        *,
+        mark: str | None = None,
+        layout: "Layout | None" = None,
     ) -> "Callable[[float], bool]":
         """Put *text* in the corner with *note* under it, replacing any box.
+
+        *layout* is a revision's arrangement of the box (:class:`Layout`,
+        GitHub issue #629).  **A dictation's box is shown without one**, so a
+        drawing draws it exactly as before; ``None`` means a dictation's box.
 
         *text* goes into a field the user may **edit** before copying (GitHub
         issue #42), which is why :attr:`Buttons.copy` is called with a string:
@@ -751,6 +896,21 @@ class Box(Protocol):
         confirmation blocks, so it is called off the event loop
         (``asyncio.to_thread``), never on it.
         """
+        ...
+
+    def read_box_text(self) -> "Callable[[float], str | None]":
+        """What is in the text field now (GitHub issue #636).
+
+        Returns an answer to wait for, bounded, as :meth:`show` returns its
+        confirmation: it gives the text, or ``None`` when no box is up or the
+        drawing did not answer.  Blocks, so it is called off the event loop.
+        """
+        ...
+
+    def show_progress(self, stage: "str | None", words: str) -> None:
+        """Show *stage*'s moving graphic and *words* in the instruction field,
+        or neither for ``None`` (GitHub issue #633).  Any thread; returns at
+        once, and takes effect in the order of the calls."""
         ...
 
     def hide(self) -> None:
@@ -792,6 +952,12 @@ def _import_box() -> "type[Box]":
         ) from exc
 
     return GtkBox
+
+
+def _brought_back(held: "BoxTextToRevise") -> Layout:
+    """The layout of a box text brought back: as it was, except that Escape now
+    closes it, the second Escape (spec #624 § The revision's flow)."""
+    return replace(held.layout or Layout(), escape_dismisses=True, message=None)
 
 
 class BoxPresenter:
@@ -901,6 +1067,57 @@ class BoxPresenter:
         #: The same wait for a selection taken with ``Ctrl+C``, which is a flag
         #: rather than a judgment because taking a piece is not one.
         self._part_pending = False
+        #: The number of the box a revision opened at its press, while that box
+        #: is the newest shown, or ``None`` (GitHub issue #629).  Under
+        #: :attr:`_lock`.
+        self._opening: int | None = None
+        #: What the box on screen was shown with, ``None`` for a revision's box
+        #: at the press (GitHub issue #636).  Under :attr:`_lock`.
+        self._box_text_shown: "tuple[str, str, str | None, Layout | None] | None" = None
+        #: The line of the box on screen, resolved by :meth:`recorded`.
+        self._box_text_line: "asyncio.Future[str | None] | None" = None
+        #: The text a revision's box stands over, until it is brought back or
+        #: judged.  Under :attr:`_lock`.
+        self._box_text_held: "BoxTextToRevise | None" = None
+        #: The window the standing box's text belongs in: read at the press that
+        #: began the dictation or revision, carried here with the finished text
+        #: (GitHub issue #711).  ``None`` is *unknown*, never *none*.  Nothing
+        #: pastes from the box yet; the Paste button reads it through
+        #: :meth:`window_carried`.
+        self._window_carried: "Window | None" = None
+        #: Texts that were let go of before their line in the record was
+        #: written: :meth:`recorded` files each ``unjudged`` when its line
+        #: arrives, oldest first (GitHub issue #681).  Under :attr:`_lock`.
+        self._unlined: "list[BoxTextToRevise]" = []
+
+    def _let_go(self, held: "BoxTextToRevise") -> "str | None":
+        """The one place the text under a revision's box is let go of: it is
+        really gone now (GitHub issue #681).  Called under :attr:`_lock`.
+
+        Answers the line to file ``unjudged`` now, or ``None``: the line is not
+        written yet, and :meth:`recorded` files it when it is, or it never
+        will be.  The caller judges **outside the lock**, through
+        :meth:`_file_gone`.
+        """
+        if self._box_text_held is held:
+            self._box_text_held = None
+        if held.stamp is not None:
+            return held.stamp
+        if not held.line.done() and held not in self._unlined:
+            self._unlined.append(held)
+        return None
+
+    def _file_gone_now(self, stamp: "str | None") -> None:
+        """File *stamp* ``unjudged``, synchronously (a shutdown, or the
+        drawing's thread, which crosses nothing).  Judged once: the marker
+        refuses a text that already has a judgment (GitHub issue #678)."""
+        if stamp is not None:
+            self._marker.judge(stamp, VERDICT_UNJUDGED)
+
+    async def _file_gone(self, stamp: "str | None") -> None:
+        """:meth:`_file_gone_now`, off the event loop."""
+        if stamp is not None:
+            await asyncio.to_thread(self._marker.judge, stamp, VERDICT_UNJUDGED)
 
     async def listening(self) -> None:
         """Nothing here — the sign is the overlay's."""
@@ -913,6 +1130,10 @@ class BoxPresenter:
     async def cleaning(self) -> None:
         """Nothing here, for the same reason as :meth:`listening`."""
         logger.debug("cleaning")
+
+    async def translating(self) -> None:
+        """Nothing here, for the same reason as :meth:`listening`."""
+        logger.debug("translating")
 
     async def present(self, dictation: "FinishedDictation") -> Delivered:
         """Put the finished dictation in the box, and say where it went.
@@ -957,7 +1178,528 @@ class BoxPresenter:
         cautions = _cautions(dictation)
         mark = _mark_of(cautions)
         caution_names = [name for name, _text in cautions]
-        when_it_leaves = WHEN_THE_BOX_LEAVES.get()
+        failed = await self._put_up(
+            text,
+            note,
+            mark=mark,
+            layout=None,
+            buttons_for=self._buttons,
+            when_it_leaves=WHEN_THE_BOX_LEAVES.get(),
+            caution_names=caution_names,
+            # Carried with the text, for the Paste button's ticket (#711).
+            window=dictation.target_window,
+        )
+        if failed is not None:
+            logger.error("%s — putting the text on the clipboard instead", failed)
+            return await to_clipboard(text, self._delivery, failure=BOX_FAILED)
+        return Delivered(pasted=False, boxed=True)
+
+    async def open_revision(
+        self,
+        text: str,
+        when_it_leaves: "Callable[[], None]",
+        typing: "TypedInstructionHooks | None" = None,
+        *,
+        again: bool = False,
+        box_text: "BoxTextToRevise | None" = None,
+    ) -> bool:
+        """Put a revision's picked-up text in the box, at the press.
+
+        *again* is the key pressed after a message (GitHub issue #635): the
+        same revision listening once more, so the box it replaces is not told
+        it left.
+
+        GitHub issue #629, spec #624 § The box: the picked-up text in full, not
+        editable, the note ``Marked text · {n} words``, *Dismiss* only, and the
+        instruction field.  Answers whether the box came up.
+
+        **Nothing here is a dictation**: no line exists for this box and none
+        will, so it takes no stamp, a dictation logged meanwhile cannot claim it
+        (:attr:`_awaiting_stamp` stays false), and its *Dismiss* files no
+        judgment.  A box that could not come up puts **nothing** on the
+        clipboard: the text came from the user's own window and is still there.
+        The text may also be the box's own (GitHub issue #636): then it is drawn
+        back, and goes to the clipboard when that fails too (issue #677).
+
+        Over the box's own text (*box_text*, GitHub issue #636) that text is not
+        judged either: it is kept, and *Dismiss* and Escape bring its box back.
+
+        *when_it_leaves* is called once, from whichever thread took the box
+        down, when this box leaves the screen for any reason: *Dismiss*, Escape,
+        a newer box replacing it.  The revision reads it as *the user walked
+        away* until the instruction has been sent.
+        """
+        if self._box is None:
+            logger.error("a revision needs the box, and this machine has none")
+            return False
+        if not again:
+            # A new revision's box starts with no earlier one's graphic.
+            self.show_revision_progress(None)
+        return await self._put_up_opening(
+            text, REVISION_OPENING, when_it_leaves, typing, again=again,
+            box_text=box_text,
+        )
+
+    async def show_revision_message(
+        self,
+        text: str,
+        message: str | None,
+        instruction: str,
+        when_it_leaves: "Callable[[], None]",
+        typing: "TypedInstructionHooks",
+    ) -> bool:
+        """Say *message* in the revision's box (GitHub issue #635).
+
+        The picked-up *text* stays, *instruction* is in the field and the row
+        has *Dismiss* only; ``None`` empties the message place, for a line that
+        is being sent again.  Answers whether the box came up.  Like the box at
+        the press it files no judgment, and it never touches the clipboard.
+        """
+        if self._box is None:
+            return False
+        return await self._put_up_opening(
+            text,
+            replace(
+                REVISION_OPENING, field="", message=message, kept_line=instruction
+            ),
+            when_it_leaves,
+            typing,
+            again=True,
+        )
+
+    def show_revision_progress(self, stage: "str | None") -> None:
+        """Pass a revision's *stage* (:data:`PROGRESS_WORDS`) to the drawing, or
+        ``None`` for no graphic.  A drawing that cannot is said in the log; the
+        revision goes on."""
+        if self._box is None:
+            return
+        try:
+            self._box.show_progress(stage, PROGRESS_WORDS.get(stage, ""))
+        except Exception as exc:  # noqa: BLE001
+            logger.error(
+                "the revision's progress could not be shown: %s", exception_text(exc)
+            )
+
+    async def _put_up_opening(
+        self,
+        text: str,
+        layout: Layout,
+        when_it_leaves: "Callable[[], None]",
+        typing: "TypedInstructionHooks | None",
+        *,
+        again: bool,
+        box_text: "BoxTextToRevise | None" = None,
+    ) -> bool:
+        failed = await self._put_up(
+            text,
+            MARKED_TEXT_NOTE.format(count=len(text.split())),
+            mark=None,
+            layout=layout,
+            buttons_for=functools.partial(self._opening_buttons, typing=typing),
+            when_it_leaves=when_it_leaves,
+            opening=True,
+            same_revision=again,
+            holds=box_text,
+        )
+        if failed is not None:
+            logger.error("%s — the revision's box was not drawn", failed)
+            return False
+        return True
+
+    async def present_revision(
+        self,
+        text: str,
+        changes: WordChanges,
+        instruction: str,
+        window: "Window | None" = None,
+    ) -> Delivered:
+        """Put a revised text in the box, editable, with *Dismiss* and *Copy*.
+
+        GitHub issue #629.  The road a dictation's text takes, with a
+        revision's layout (:data:`REVISION_RESULT`): copy, a copy key, dismiss
+        and the box being replaced judge it exactly as a dictation, once the
+        revision's line is told to :meth:`recorded`.  A box that could not
+        come up takes the clipboard road, as a dictation's does.
+
+        GitHub issue #634: the box underlines what *changes*, from the picked-up
+        text to *text*, says differs, counts it in the note and shows
+        *instruction* under the text.  The caller compares, so that no wait
+        stands between its last look for a Dismiss and the box (#653).
+        """
+        if self._box is None:
+            return await to_clipboard(text, self._delivery, failure=BOX_FAILED)
+        failed = await self._put_up(
+            text,
+            CHANGES_NOTE.format(
+                new=changes.new_count, removed=changes.removed_count
+            ),
+            mark=None,
+            layout=replace(REVISION_RESULT, changes=changes, instruction=instruction),
+            buttons_for=self._buttons,
+            when_it_leaves=WHEN_THE_BOX_LEAVES.get(),
+            window=window,
+        )
+        if failed is not None:
+            logger.error("%s — putting the revised text on the clipboard instead", failed)
+            return await to_clipboard(text, self._delivery, failure=BOX_FAILED)
+        return Delivered(pasted=False, boxed=True)
+
+    # --- the box's own text (GitHub issue #636) -----------------------------
+
+    def box_text_up(self) -> bool:
+        """Whether the box on screen holds a text the revision key revises: a
+        dictation's or a revision's result, never a box at the press."""
+        with self._lock:
+            return self._standing and self._box_text_shown is not None
+
+    def box_text_held_by_revision(self, box_text: "BoxTextToRevise") -> bool:
+        """Whether a revision's box stands over *box_text* and has not been asked
+        to give it back (GitHub issue #675)."""
+        with self._lock:
+            return (
+                self._standing
+                and self._box_text_held is box_text
+                and not box_text.coming_back
+            )
+
+    async def wait_for_box_text_back(self) -> None:
+        """Wait, bounded, while a box text is on its way back from a revision's
+        box, so a press in that moment revises that text (GitHub issue #675).
+
+        Returns at once when none is coming back.  A box that never comes back
+        within the bound is the press's to refuse as it would any box.
+        """
+        loop = asyncio.get_running_loop()
+        deadline = loop.time() + SHOW_TIMEOUT_S * 2
+        while loop.time() < deadline:
+            with self._lock:
+                held = self._box_text_held
+                if held is None or not held.coming_back:
+                    return
+            await asyncio.sleep(0.01)
+        logger.error("the box's text did not come back in time for the key's press")
+
+    def window_carried(self) -> "Window | None":
+        """The window the standing box's text belongs in, or ``None`` when it
+        could not be read at the press (GitHub issue #711).  Unknown is not
+        changed: a caller never refuses on ``None``."""
+        with self._lock:
+            return self._window_carried
+
+    async def read_box_text(self) -> "BoxTextToRevise | None":
+        """The text of the box on screen, as the field holds it now.
+
+        ``None`` when none is up or the drawing gave no answer: never guessed.
+        The wait is bounded and off the loop.
+        """
+        with self._lock:
+            if not self.box_text_up() or self._box_text_line is None:
+                return None
+            number, line = self._on_screen, self._box_text_line
+            shown, note, mark, layout = self._box_text_shown
+            window = self._window_carried
+        try:
+            answer = self._box.read_box_text()
+            text = await asyncio.to_thread(answer, SHOW_TIMEOUT_S)
+        except Exception as exc:  # noqa: BLE001
+            logger.error("the box's text could not be read: %s", exception_text(exc))
+            return None
+        if text is None:
+            logger.error("the box did not answer with its text")
+            return None
+        return BoxTextToRevise(
+            text=text, number=number, line=line, shown=shown, note=note,
+            mark=mark, layout=layout, window=window,
+        )
+
+    def box_text_still_up(self, box_text: "BoxTextToRevise") -> bool:
+        """Whether the box *box_text* was read from is still the one on screen."""
+        with self._lock:
+            return self._standing and self._on_screen == box_text.number
+
+    async def say_on_box_text(self, box_text: "BoxTextToRevise", message: str) -> bool:
+        """Say *message* in the message place of the box *box_text* was read from.
+
+        The box stays as it was: the same text, line and presses.  Answers
+        whether it was drawn.
+        """
+        if not self.box_text_still_up(box_text):
+            return False
+        return await self._redraw_box_text(
+            box_text, replace(box_text.layout or Layout(), message=message)
+        )
+
+    async def line_of_box_text(self, box_text: "BoxTextToRevise") -> "str | None":
+        """The line of *box_text*'s box, waiting for it to be written.
+
+        ``None`` when it could not be written, or did not come in time.
+        """
+        try:
+            return await asyncio.wait_for(
+                asyncio.shield(box_text.line), BOX_TEXT_LINE_WAIT_S
+            )
+        except asyncio.TimeoutError:
+            logger.error(
+                "the box's text never got its line in the record — the revision's "
+                "line points at nothing"
+            )
+            return None
+
+    def judge_box_text_at_shutdown(self) -> None:
+        """A shutdown takes the text a revision's box stands over: file it
+        unjudged.  Synchronous, as every shutdown report is."""
+        with self._lock:
+            held = self._box_text_held
+            stamp = None if held is None else self._let_go(held)
+        self._file_gone_now(stamp)
+
+    def _bring_box_text_back(self, which: int, loop: asyncio.AbstractEventLoop) -> bool:
+        """*Dismiss* or Escape on the revision's box over a box text: bring that
+        box back.  Answers ``False`` when there is none to bring, and the press
+        closes the box as any other.  The drawing's thread.
+
+        The revision is told it was left **before** the crossing, so it sends
+        nothing from this moment on.
+        """
+        with self._lock:
+            held = self._box_text_held
+            if held is None or which != self._on_screen:
+                return False
+            if held.coming_back:
+                logger.info("the box's text is already on its way back")
+                return True
+            if why_the_loop_cannot_take_it(loop) is not None:
+                logger.error(
+                    "Tersio is shutting down, so the text under the revision's box "
+                    "cannot be brought back"
+                )
+                stamp = self._let_go(held)
+                self._file_gone_now(stamp)
+                return False
+            held.coming_back = True
+            departed, self._when_it_leaves = self._when_it_leaves, None
+        self._tell_it_left(departed)
+        self._cross(
+            loop,
+            lambda: self._come_back(held, which),
+            what="Escape on the revision's box",
+            advice="dismiss the box",
+        )
+        return True
+
+    async def _come_back(self, held: "BoxTextToRevise", over: int) -> None:
+        """Draw the text back, unless a newer box than the revision's *over*
+        took its place before the loop turned (GitHub issue #676)."""
+        if await self._redraw_box_text(held, _brought_back(held), only_over=over):
+            return
+        # The clipboard keeps the text the user asked to have back.
+        await self._lose_box_text(held)
+
+    async def _lose_box_text(
+        self, held: "BoxTextToRevise", *, clipboard: bool = True
+    ) -> bool:
+        """The box could not be drawn with *held* again: take the revision's box
+        down, file the text unjudged and put it on the clipboard with the card
+        (GitHub issue #677) — the road Escape and every defect share, except
+        where *clipboard* is ``False``: a revised text was just put there and
+        is not overwritten.  ``False`` when someone else already has."""
+        logger.error("the box's text could not be brought back")
+        with self._lock:
+            if self._box_text_held is not held:
+                return False
+            stamp = self._let_go(held)
+            self._close()
+        await self._file_gone(stamp)
+        if clipboard:
+            delivered = await to_clipboard(
+                held.text, self._delivery, failure=BOX_FAILED
+            )
+            if delivered.failure is not None:
+                await self._say(delivered.failure)
+        return True
+
+    async def _redraw_box_text(
+        self,
+        box_text: "BoxTextToRevise",
+        layout: "Layout",
+        *,
+        only_over: "int | None" = None,
+    ) -> bool:
+        """Draw the box of *box_text* again, the same box in all but its number:
+        same text, mark, line and presses.  Nothing is judged.  Answers whether
+        it was drawn; a newer box meanwhile counts as drawn, and stays.
+
+        With *only_over*, the box drawn over must still be that one, asked
+        **under the lock, in the step that numbers the draw** (GitHub issue
+        #676): a newer box takes the place of the old text, which is then gone
+        and judged here, once.
+        """
+        loop = asyncio.get_running_loop()
+        with self._lock:
+            if only_over is not None and self._on_screen != only_over:
+                stale = self._let_go(box_text) if self._box_text_held is box_text else None
+            else:
+                stale = None
+                only_over = None
+                which = self._on_screen + 1
+                self._on_screen = which
+                # The returning box's line is known before its buttons can be
+                # pressed (GitHub issue #680): a press during the draw is
+                # judged for this text, not held for the next dictation.
+                before = (self._stamp, self._awaiting_stamp)
+                self._awaiting_stamp = not box_text.line.done()
+                self._stamp = box_text.stamp
+        if only_over is not None:
+            logger.info("a newer box came up first — the box's text stays gone")
+            await self._file_gone(stale)
+            return True
+        # The box's own text has no instruction field, so no graphic either.
+        self.show_revision_progress(None)
+        try:
+            confirm = self._box.show(
+                box_text.text, box_text.note,
+                self._buttons(box_text.shown, loop, which),
+                mark=box_text.mark, layout=layout,
+            )
+            shown = await asyncio.to_thread(confirm, SHOW_TIMEOUT_S)
+        except Exception as exc:  # noqa: BLE001
+            logger.error("the box could not be shown: %s", exception_text(exc))
+            shown = False
+        if not shown:
+            with self._lock:
+                if self._on_screen == which:
+                    self._stamp, self._awaiting_stamp = before
+            if not self._roll_back(which):
+                self._take_down_what_may_yet_appear()
+            return False
+        departed = None
+        gone = None
+        stands = False
+        with self._lock:
+            if which != self._on_screen:
+                # A newer box took the place of this one: the text is gone.
+                if self._box_text_held is box_text:
+                    gone = self._let_go(box_text)
+            elif not self._standing:
+                # Closed during its own redraw: it does not stand afterwards,
+                # and the press that closed it judged the text (GitHub issue
+                # #680).
+                if self._box_text_held is box_text:
+                    self._box_text_held = None
+            elif box_text.coming_back and self._box_text_held is not box_text:
+                # Put away while it was being drawn, and judged there.
+                self._close(which)
+            else:
+                if box_text.coming_back:
+                    departed, self._when_it_leaves = self._when_it_leaves, None
+                self._box_text_held = None
+                self._refused_close = None
+                self._opening = None
+                self._box_text_shown = (
+                    box_text.shown, box_text.note, box_text.mark,
+                    replace(layout, message=None),
+                )
+                self._box_text_line = box_text.line
+                self._window_carried = box_text.window
+                if self._awaiting_stamp:
+                    self._marker.box_opening()
+                else:
+                    self._marker.showing(
+                        self._stamp, close=functools.partial(self._close, which)
+                    )
+                stands = True
+        await self._file_gone(gone)
+        if not stands:
+            return True
+        self._tell_it_left(departed)
+        if box_text.stamp is not None and self._pending is not None:
+            await self._write_what_was_waiting(box_text.stamp)
+        logger.info("the box is back with its text")
+        return True
+
+    async def take_down_revision(self, *, clipboard: bool = True) -> None:
+        """Take a revision's box down (GitHub issue #629).  Nothing is judged for
+        a text from the user's window; over the box's own text the old box is
+        **drawn back**, or the text is judged and put on the clipboard when it
+        cannot be (GitHub issues #677, #681).
+
+        For a revised text about to be pasted over the marking (GitHub issue
+        #637), a message put away for a dictation that will be pasted, and a
+        revision that cannot go on: a defect, or a message the box could not
+        draw.  Only the revision's own box, at the press or with a message, is
+        taken down, by its number: a box that replaced it meanwhile stays.
+
+        When the box's own text cannot be drawn back, it goes to the clipboard
+        with the card (GitHub issue #677) — unless *clipboard* is ``False``,
+        for a caller that has just put a revised text there.
+        """
+        with self._lock:
+            which, self._opening = self._opening, None
+            if which is None or which != self._on_screen:
+                return
+            held = self._box_text_held
+            if held is None:
+                self._close(which)
+                return
+            if held.coming_back:
+                return
+            held.coming_back = True
+        # The box's own text goes back where it was (GitHub issue #636).
+        if not await self._redraw_box_text(held, _brought_back(held)):
+            await self._lose_box_text(held, clipboard=clipboard)
+
+    def standing_box_to_put_away(self) -> "Callable[[], Awaitable[None]] | None":
+        """How to put the standing box away for a dictation that is pasted, or
+        ``None`` when none stands (GitHub issue #667).
+
+        Asked only with pasting on, where the only boxes are a revision's: a
+        message, or a revised text.  A revised text put away so is recorded
+        unjudged, as one a dictation's box replaces is.  The answer is bound to
+        the box standing now: one that replaced it meanwhile stays.
+        """
+        with self._lock:
+            if not self._standing:
+                return None
+            which = self._on_screen
+
+        async def put_away() -> None:
+            with self._lock:
+                if which != self._on_screen or not self._standing:
+                    return
+                stamp = self._stamp
+                held = self._box_text_held
+                if held is not None:
+                    stamp = self._let_go(held)
+                self._close(which)
+            await self._file_gone(stamp)
+
+        return put_away
+
+    async def _put_up(
+        self,
+        text: str,
+        note: str,
+        *,
+        mark: "str | None",
+        layout: "Layout | None",
+        buttons_for: "Callable[[str, asyncio.AbstractEventLoop, int], Buttons]",
+        when_it_leaves: "Callable[[], None] | None",
+        caution_names: "list[str] | None" = None,
+        opening: bool = False,
+        same_revision: bool = False,
+        holds: "BoxTextToRevise | None" = None,
+        window: "Window | None" = None,
+    ) -> "str | None":
+        """Show one box and settle the presenter's books.  ``None`` when it came up.
+
+        The road :meth:`present`, :meth:`open_revision`,
+        :meth:`show_revision_message` and :meth:`present_revision` share.
+        *same_revision* is a revision's own box drawn again, whose waiter is
+        not told it left.  On failure it answers what went wrong,
+        for the caller's own line, and leaves what to do about the text to
+        the caller.  *opening* is a revision's box at the press, which no line
+        will ever belong to (:meth:`open_revision`).
+        """
         loop = asyncio.get_running_loop()
         # `_on_screen` moves **before** the confirmation is awaited and moves
         # **back** if the box never appeared.  Both halves matter (GitHub
@@ -978,18 +1720,13 @@ class BoxPresenter:
         replaced = self._stamp if self._standing else None
         try:
             confirm = self._box.show(
-                text, note, self._buttons(text, loop, which), mark=mark
+                text, note, buttons_for(text, loop, which), mark=mark, layout=layout
             )
             shown = await asyncio.to_thread(confirm, SHOW_TIMEOUT_S)
         except Exception as exc:  # noqa: BLE001
             if not self._roll_back(which):
                 self._take_down_what_may_yet_appear()
-            logger.error(
-                "the box could not be shown (%s) — putting the text on the "
-                "clipboard instead",
-                exception_text(exc),
-            )
-            return await to_clipboard(text, self._delivery, failure=BOX_FAILED)
+            return f"the box could not be shown ({exception_text(exc)})"
         if not shown:
             # The drawing failed on its own thread, or the GTK loop is not
             # answering.  Before the confirmation existed this case was logged
@@ -997,12 +1734,7 @@ class BoxPresenter:
             # exact silence `reached` exists to prevent (GitHub issue #82).
             if not self._roll_back(which):
                 self._take_down_what_may_yet_appear()
-            logger.error(
-                "the box did not appear within %.0f s — putting the text on "
-                "the clipboard instead",
-                SHOW_TIMEOUT_S,
-            )
-            return await to_clipboard(text, self._delivery, failure=BOX_FAILED)
+            return f"the box did not appear within {SHOW_TIMEOUT_S:.0f} s"
         logger.info(
             "showing %d characters in the box (%s)%s",
             len(text),
@@ -1013,10 +1745,31 @@ class BoxPresenter:
                 else ""
             ),
         )
+        dropped = None
         with self._lock:
             self._refused_close = None
             self._standing = True
-            self._awaiting_stamp = True
+            # A revision's opening box has no line and never will, so a
+            # dictation logged while it stands must not take it for its own.
+            self._awaiting_stamp = not opening
+            previous = self._opening
+            # Which box is a revision's at the press, for
+            # :meth:`take_down_revision`; any newer show ends it.
+            self._opening = which if opening else None
+            if holds is not None:
+                # The text under this box is kept, not judged (issue #636).
+                self._box_text_held, replaced = holds, None
+            elif self._box_text_held is not None and not (
+                same_revision and previous == which - 1
+            ):
+                # The revision's box over a box text is gone, and the text with it.
+                dropped = self._box_text_held
+                replaced = self._let_go(dropped)
+            self._box_text_shown = None if opening else (text, note, mark, layout)
+            if not opening:
+                # The window this text belongs in, kept beside it (issue #711).
+                self._window_carried = window
+                self._box_text_line = loop.create_future()
             # The new box's own line is not known until :meth:`recorded`, and
             # until then a press on it records nothing rather than pointing a
             # judgment at the dictation it replaced.
@@ -1030,13 +1783,125 @@ class BoxPresenter:
             # to hear it is told, and the new box's waiter takes the slot
             # (GitHub issue #263).  Empty if that box was already closed.
             departed, self._when_it_leaves = self._when_it_leaves, when_it_leaves
+            # A revision's own box drawn again has not left the screen.
+            if same_revision and previous == which - 1:
+                departed = None
         self._tell_it_left(departed)
         if replaced is not None:
             # Off the loop, like every other write to that file: the loop is
             # what serves D-Bus, and a synchronous write on a stalled
             # filesystem would stop both dictation hotkeys answering.
             await asyncio.to_thread(self._marker.judge, replaced, VERDICT_UNJUDGED)
-        return Delivered(pasted=False, boxed=True)
+        return None
+
+    def _opening_buttons(
+        self,
+        _text: str,
+        loop: asyncio.AbstractEventLoop,
+        which: int,
+        *,
+        typing: "TypedInstructionHooks | None" = None,
+    ) -> Buttons:
+        """The presses of a revision's box at the press: *Dismiss*, and the field.
+
+        The row shows *Dismiss* only (:data:`REVISION_OPENING`), and a copy key
+        in the read-only text copies nothing: the text is the user's own and
+        still marked in their window, or is the box's own text under this box.
+        *Dismiss* closes the box and files no judgment, because no line exists
+        to judge; over a box text it draws that text back instead (GitHub
+        issue #636).  The box's leaving is what tells the revision
+        (:meth:`open_revision`).
+        """
+
+        def nothing(what: str) -> "Callable[..., None]":
+            def ignore(*_args: object) -> None:
+                logger.info("%s on a revision's box with no revised text does nothing", what)
+
+            return ignore
+
+        def dismiss() -> None:
+            if self._bring_box_text_back(which, loop):
+                return
+            with self._lock:
+                if which != self._on_screen:
+                    logger.info(
+                        "the dismiss button was pressed on a revision's box a "
+                        "newer box had already replaced — the newer one stays up"
+                    )
+                    return
+                logger.info("the revision's box was dismissed")
+                self._close(which)
+
+        def gone() -> None:
+            # The drawing took the box down itself: nothing to bring back to.
+            # Only the text this box really lets go of: a newer draw numbered
+            # meanwhile may yet give it back (GitHub issues #678, #681).
+            with self._lock:
+                held = None
+                if which == self._on_screen:
+                    held = self._box_text_held
+                stamp = None if held is None else self._let_go(held)
+            dismiss()
+            if stamp is not None:
+                self._file_unjudged(
+                    stamp, loop, what="the drawing taking the box down",
+                    advice="the text under the box stays unjudged in the log",
+                )
+
+        def may_type(
+            modifiers: "frozenset[str] | None" = None, paste: bool = False
+        ) -> bool:
+            return (
+                typing is not None
+                and which == self._on_screen
+                and typing.may_type(modifiers, paste=paste)
+            )
+
+        def typed(refused: "Callable[[], None]" = lambda: None) -> None:
+            if typing is not None and which == self._on_screen:
+                typing.typed(refused)
+
+        def entered(line: str) -> None:
+            if typing is not None and which == self._on_screen:
+                typing.entered(line)
+
+        def changed(line: str) -> None:
+            if typing is not None and which == self._on_screen:
+                typing.changed(line)
+
+        async def copy_line(selection: str) -> None:
+            try:
+                await self._delivery.copy(selection)
+            except Exception as exc:  # noqa: BLE001
+                logger.error(
+                    "the clipboard refused the selection (%s) — the box is "
+                    "staying open",
+                    exception_text(exc),
+                )
+                await self._say(COPY_FAILED)
+                return
+            logger.info("%d characters copied from the instruction", len(selection))
+
+        def copy_typed(selection: str) -> None:
+            self._cross(
+                loop,
+                lambda: copy_line(selection),
+                what="the copy key",
+                advice="the box is still up and its text is still in it",
+            )
+
+        return Buttons(
+            copy_typed=copy_typed,
+            copy=nothing("a copy"),
+            take_part=nothing("a copy key"),
+            wrong=nothing("thumbs-down"),
+            dismiss=dismiss,
+            gone=gone,
+            may_type=may_type,
+            typed=typed,
+            entered=entered,
+            changed=changed,
+        )
 
     @staticmethod
     def _tell_it_left(when_it_leaves: "Callable[[], None] | None") -> None:
@@ -1144,6 +2009,23 @@ class BoxPresenter:
         wrong line.
         """
         logger.debug("this dictation was recorded as %s", stamp)
+        with self._lock:
+            gone = self._unlined.pop(0) if self._unlined else None
+        if gone is not None:
+            # The line of a text let go of before it was written: filed now
+            # (GitHub issue #681).  Lines arrive in the order the boxes did.
+            if not gone.line.done():
+                gone.line.set_result(stamp)
+            await self._file_gone(stamp)
+            return
+        held = self._box_text_held
+        if held is not None and not held.line.done():
+            # The line of the text a revision's box stands over (issue #636).
+            held.line.set_result(stamp)
+            if self._part_pending:
+                self._part_pending = False
+                self._marker.took_part(stamp)
+            return
         if not self._awaiting_stamp:
             # A dictation that never came through this presenter's ``present``.
             # Everything below belongs to the box's own dictation: the stamp,
@@ -1153,6 +2035,8 @@ class BoxPresenter:
             logger.debug("%s never reached the box — nothing here is its", stamp)
             return
         self._awaiting_stamp = False
+        if self._box_text_line is not None and not self._box_text_line.done():
+            self._box_text_line.set_result(stamp)
         if self._part_pending:
             # A ``Ctrl+C`` on a selection, taken before the line existed.  It is
             # not a judgment and does not end anything, so it is simply noted
@@ -1185,7 +2069,7 @@ class BoxPresenter:
         **Copying has to cross back onto the loop**, because the clipboard is
         reached by a coroutine.  ``run_coroutine_threadsafe`` is the one way to
         do that from another thread, and it is the same crossing
-        :func:`tersio.pipeline._sync_notify` makes for the log writer.  During
+        :func:`tersio.notify_from_thread.notify_from_thread` makes for the log writer.  During
         shutdown that crossing fails in three different ways and every one of
         them now leaves a line — see "A press that cannot be answered" in the
         module docstring.  Thumbs-down crosses the same way: its judgment is a
@@ -1269,13 +2153,15 @@ class BoxPresenter:
     ) -> bool:
         """Hand one press back to Tersio's event loop.  Answers whether it went.
 
-        The one crossing every press but dismiss makes, written once so that
+        The one crossing every press that needs the loop makes (dismiss does
+        not; the instruction field's ``typed`` and ``entered`` cross in the
+        revision's flow), written once so that
         the three ways it fails during shutdown are answered the same way for
         all of them (GitHub issue #83).  *what* names the press and *advice*
         says what is left to try, because "the copy did not happen" and "there
         is nothing you can do about it" are different pieces of news.
         """
-        gone = _why_the_loop_cannot_take_it(loop)
+        gone = why_the_loop_cannot_take_it(loop)
         if gone is not None:
             # Asked *before* the coroutine is made, so there is no unawaited
             # coroutine left to be complained about later by a
@@ -1692,6 +2578,7 @@ def build(
     notifier: "Notifier",
     marker: "Marker | None" = None,
     drawing: Box | None = None,
+    level: "MicrophoneLevel | None" = None,
 ) -> BoxPresenter:
     """Build the box, or a box presenter that has none.
 
@@ -1709,11 +2596,17 @@ def build(
     object the mark hotkey holds** — see :class:`BoxPresenter`.  ``None`` builds
     one nothing else can see.
 
+    *level* is the recorder's :class:`~tersio.microphone_level.MicrophoneLevel`,
+    the one object the sign reads too, which the instruction field's bars follow.
+
     *drawing* is for the tests, which pass one that records instead of drawing.
     """
     if drawing is None:
         try:
-            drawing = _import_box()()
+            drawing_class = _import_box()
+            drawing = (
+                drawing_class() if level is None else drawing_class(level=level)
+            )
         except BoxError as exc:
             logger.error(
                 "%s — Tersio is starting without the box, so every dictation will "
@@ -1747,6 +2640,7 @@ __all__ = [
     "Box",
     "BoxError",
     "BoxPresenter",
+    "BoxTextToRevise",
     "Buttons",
     "ShowTicket",
     "build",

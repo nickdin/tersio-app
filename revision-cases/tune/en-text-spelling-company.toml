@@ -1,0 +1,21 @@
+language = "en"
+text = '''
+Hi Ruth,
+
+We received three quotes for the new website: from Haughton & Pryce, from Bluefin Studio and from Kestrel Digital. It's still open which one we'll go with.
+
+Give me a call if you have questions.
+
+Adele'''
+instruction = "say that we chose hawton and price instead of saying it's still open"
+instruction_form = "whisper"
+expect = "revised"
+reply_language = "en"
+unchanged = [
+  "We received three quotes for the new website: from Haughton & Pryce, from Bluefin Studio and from Kestrel Digital.",
+  "Give me a call if you have questions.",
+]
+keep = [["Haughton & Pryce"]]
+never = ["Hawton", "Price"]
+covers = ["must:text-spelling", "must:untouched", "must:facts"]
+note = "The company is named as the text names it, Haughton & Pryce, not as Whisper heard it."

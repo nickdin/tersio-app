@@ -71,10 +71,16 @@ async def _tap(listener, deliver, key: str, at: float) -> "str | None":  # noqa:
 
 # --- the set -----------------------------------------------------------------
 
-def test_the_set_has_four_ids_and_the_translate_key_is_a_dictation_key() -> None:
+def test_the_set_has_five_ids_and_the_translate_key_is_a_dictation_key() -> None:
     ids = [s.id for s in default_shortcuts()]
 
-    assert ids == ["tersio-dictate", "tersio-dictate-raw", "tersio-mark-wrong", "tersio-translate"]
+    assert ids == [
+        "tersio-dictate",
+        "tersio-dictate-raw",
+        "tersio-mark-wrong",
+        "tersio-translate",
+        "tersio-revise",
+    ]
     translate = default_shortcuts()[3]
     assert translate.holdable, "a dictation key gets the tap-and-hold machine"
     assert daemon.MODE_BY_SHORTCUT[TRANSLATE_KEY] == pipeline.MODE_TRANSLATED

@@ -441,9 +441,10 @@ def test_the_menu_says_what_is_wrong_and_what_to_do_about_it() -> None:
 
 
 def test_that_line_cannot_be_clicked() -> None:
-    """There is nothing for a click to do.  ``./run.sh setup`` is the one
-    thing that ever writes a key, and a menu entry that launched a terminal
-    would be a second way to store one (GitHub issue #95)."""
+    """A tray handed no terminal opener has nothing for a click to do, so its
+    line stays the greyed statement naming the command (GitHub issue #95).
+    With an opener the line is the clickable *Set up cleanup…*
+    (``tests/test_tray_set_up_cleanup.py``, issue #699)."""
     obj, _, state = _tray_with_cleanup()
     asyncio.run(state.record(_off()))
 

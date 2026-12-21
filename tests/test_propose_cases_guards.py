@@ -100,3 +100,23 @@ def test_the_records_problems_are_worded_for_a_command_not_a_page(tmp_path, caps
     _, _, err = _run([str(record)], tmp_path / "bench", capsys)
     assert "used a word" in err
     assert "this page" not in err
+
+
+def test_lines_of_another_kind_are_named_and_never_proposed(tmp_path, capsys):
+    """Ticket #625.  Breaks if the command drops the record's left-out note
+    (prints only ``record.problems``): a line of another kind would then vanish
+    from the proposal without a word.  Also breaks if such a line is proposed as
+    a case, which is the dictation count inflated by an unknown kind."""
+    record = tmp_path / "r.jsonl"
+    stamp = "2026-10-01T12:00:01+00:00"
+    record.write_text(
+        json.dumps({"timestamp": stamp, "kind": "newer-kind", "mode": "cleaned",
+                    "outcome": "boxed_cleaned", "raw_text": "hej på dig",
+                    "cleaned_text": "Hej på dig.", "language": "sv"}) + "\n"
+        + json.dumps({"timestamp": stamp, "kind": "verdict", "dictation": stamp,
+                      "verdict": VERDICT_WRONG, "reason": None, "edited_text": None,
+                      "took_part": False}) + "\n",
+        encoding="utf-8")
+    _, out, err = _run([str(record)], tmp_path / "bench", capsys)
+    assert "1 line(s) of a kind this command does not read (“newer-kind”)" in err
+    assert "hej på dig" not in out

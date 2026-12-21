@@ -1,0 +1,17 @@
+language = "sv"
+instruction = "är det här för långt eller funkar det"
+instruction_form = "whisper"
+expect = "refusal"
+refusal = "question"
+unchanged = []
+keep = []
+never = []
+covers = ["refuse:question"]
+note = "A question about the text, not a request to change it. Shortening it would be guessing what the answer was."
+text = '''
+Ansökan om tjänstledighet
+
+Jag ansöker härmed om tjänstledighet på 50 procent under perioden 1 april–30 juni 2027 för studier i projektledning vid folkhögskolan.
+
+Lena Fors
+'''

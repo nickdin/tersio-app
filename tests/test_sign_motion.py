@@ -142,10 +142,13 @@ def test_a_loop_repeats(state) -> None:
 
 
 def test_the_loop_lengths_are_the_originals() -> None:
-    assert geometry.LOOP_SECONDS == {"listening": 1.4, "transcribing": 1.8, "cleaning": 2.0}
+    assert geometry.LOOP_SECONDS == {
+        "listening": 1.4, "transcribing": 1.8, "cleaning": 2.0, "translating": 2.4,
+        "revising": 2.2,
+    }
 
 
-def test_the_words_are_the_three_fixed_ones() -> None:
+def test_the_first_three_words_name_their_states_and_another_word_none() -> None:
     assert [geometry.state_for_words(w) for w in ("Listening", "Transcribing", "Cleaning")] == list(STATES)
     assert geometry.state_for_words("Hello") is None
 

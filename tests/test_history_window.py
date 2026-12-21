@@ -10,6 +10,7 @@ drawing runs against the hand-written toolkit of
 from __future__ import annotations
 
 import asyncio
+import concurrent.futures
 import hashlib
 import json
 import logging
@@ -808,7 +809,7 @@ def row(n, *, recording, text=None, language="sv", mode="cleaned"):
     return H.HistoryRow(
         stamp="stamp-%d" % n, when=when, text=text or "text %d" % n, language=language,
         mode=mode, judgment=None, fresh=True, late=False, audio_path="/nowhere/%d.wav" % n,
-        recording=recording,
+        recording=recording, heard=None,
     )
 
 
@@ -897,6 +898,35 @@ facts["tags"] = [
     [t for t, c in row_words(r) if "tersio-tag" in c] for r in history_rows()
 ]
 
+
+def facts_flow(listrow):
+    """The row's facts line: the flow box whose first item is the time words."""
+    (flow,) = [
+        w for w in walk(listrow)
+        if isinstance(w, FlowBox) and w.children and isinstance(w.children[0], Label)
+        and w.children[0].text.startswith("2026-")
+    ]
+    return flow
+
+
+facts["facts_line"] = [
+    {
+        "items": [c.text for c in facts_flow(r).children],
+        "halign": facts_flow(r).props.get("set_halign"),
+        "can_focus": facts_flow(r).props.get("set_can_focus"),
+        "selection": facts_flow(r).props.get("set_selection_mode"),
+        "gaps": [
+            facts_flow(r).props.get("set_column_spacing"),
+            facts_flow(r).props.get("set_row_spacing"),
+        ],
+        "classes": classes(facts_flow(r)),
+        "items_wrap": [bool(c.props.get("set_wrap")) for c in facts_flow(r).children],
+        "items_valign": [c.props.get("set_valign") for c in facts_flow(r).children],
+        "items_halign": [c.props.get("set_halign") for c in facts_flow(r).children],
+    }
+    for r in history_rows()
+]
+
 # ---- a press on a row reaches the part with the dictation's own stamp
 copy_buttons = [b for b in find(history_page, Button, text="Copy")]
 play_buttons = [b for b in find(history_page, Button, text="Play")]
@@ -963,6 +993,112 @@ facts["failure_words"] = [
     [t for t, _ in row_words(r)] for r in history_rows()
 ]
 part.play_failure = None
+
+# ---- the buttons stand in a line when the list chooses one (#572)
+
+
+class Justification:
+    LEFT, RIGHT = "left", "right"
+
+
+Gtk.Justification = Justification
+
+
+def orientation(box):
+    return box.props.get("set_orientation", box.props.get("orientation"))
+
+
+def parent_of(root, child):
+    (found,) = [w for w in walk(root) if child in w.children]
+    return found
+
+
+def button_line(listrow):
+    (copy,) = [b for b in walk(listrow) if isinstance(b, Button) and b.text == "Copy"]
+    return parent_of(listrow, copy)
+
+
+(the_list,) = find(history_page, ListBox)
+part.rows = [row(1, recording=True), row(2, recording=True)]
+drawing._history_redraw()
+facts["line_before_the_choice"] = [orientation(button_line(r)) for r in history_rows()]
+the_list.choose(True)
+facts["line_after_the_choice"] = [orientation(button_line(r)) for r in history_rows()]
+words = "The recording could not be played — no sound card"
+part.play_failure = ("stamp-2", words)
+drawing._history_redraw()
+failed_row = history_rows()[1]
+line = button_line(failed_row)
+(said,) = [w for w in walk(failed_row) if isinstance(w, Label) and w.text == words]
+side = parent_of(failed_row, said)
+facts["failure_in_a_line"] = {
+    "line_orientation": orientation(line),
+    "words_inside_the_line": any(w is said for w in walk(line)),
+    "line_then_words_in_one_column": (
+        line in side.children and side.children.index(line) < side.children.index(said)
+    ),
+    "column_orientation": orientation(side),
+    "words_wrap": said.props.get("set_wrap"),
+    "words_kept_to_the_line": said.props.get("set_max_width_chars"),
+    "words_to_the_right": said.props.get("set_xalign"),
+}
+the_list.choose(False)
+facts["line_after_the_stack_is_chosen"] = orientation(button_line(history_rows()[1]))
+facts["failure_back_in_the_stack"] = {
+    "words_to_the_left": said.props.get("set_xalign"),
+    "words_as_wide_as_they_need": said.props.get("set_max_width_chars"),
+}
+part.play_failure = None
+
+# ---- the list decides from its own allocation, on an idle (#572)
+# Every word is 10 px a character wide, the font's average character 8 px, so
+# the room asked for is 40 x 8 = 320 px.  Copy | Play is 40 + 4 + 40 = 84 px;
+# Copy | The recording is gone is 40 + 4 + 210 = 254 px, the widest line.  The
+# threshold is 254 + 12 (text to buttons) + 320 = 586 px.
+Label.measure = lambda self, orientation, for_size: (0, 10 * len(self.text), -1, -1)
+ROW_WIDTH = [0]
+Box.get_width = lambda self: ROW_WIDTH[0]
+ListBox.do_size_allocate = lambda self, width, height, baseline: None
+
+
+class Metrics:
+    def get_approximate_char_width(self):
+        return 8 * 1024
+
+
+class PangoContext:
+    def get_metrics(self, font, language):
+        return Metrics()
+
+
+ListBox.get_pango_context = lambda self: PangoContext()
+part.rows = [row(1, recording=True), row(2, recording=False)]
+drawing._history_redraw()
+
+
+def allocate(width):
+    ROW_WIDTH[0] = width
+    queued_before = len(IDLE)
+    the_list.do_size_allocate(width, 400, -1)
+    the_list.do_size_allocate(width, 400, -1)
+    queued = len(IDLE) - queued_before
+    before = [orientation(button_line(r)) for r in history_rows()]
+    run_idle()
+    after = [orientation(button_line(r)) for r in history_rows()]
+    return [width, {"queued": queued, "before_the_idle": before, "after_the_idle": after}]
+
+
+facts["allocated"] = [allocate(w) for w in (586, 585, 500, 586, 400)]
+
+# ---- a facts line wider than the room moves the threshold (#575)
+# The translated row, drawn second so the first row's facts line is not the
+# widest, in one line: 2026-12-02 14:58 (160) + 8 + sv → en (70) + 8 +
+# translated (100) = 346 px, wider than the 320 px room.  The widest button
+# line is still Copy | The recording is gone (254 px), so the threshold is
+# 254 + 12 + 346 = 612 px.
+part.rows = [row(1, recording=True), row(2, recording=False, language="sv → en", mode="translated")]
+drawing._history_redraw()
+facts["allocated_with_a_translation"] = [allocate(w) for w in (611, 612, 611)]
 
 # ---- an empty list, a problem, and more rows than are drawn
 part.rows = []
@@ -1058,6 +1194,100 @@ def test_a_recording_that_could_not_be_played_says_why_on_its_own_row(facts: dic
     assert not any("could not be played" in w for w in first)
 
 
+def test_the_list_choosing_a_line_lines_up_every_rows_buttons_and_back(facts: dict) -> None:
+    """Break it forbids (#572): the list's choice reaching the rows already drawn
+    only at the next redraw, or not at all, or the stack never coming back when
+    the window narrows again."""
+    assert facts["line_before_the_choice"] == ["vertical", "vertical"]
+    assert facts["line_after_the_choice"] == ["horizontal", "horizontal"]
+    assert facts["line_after_the_stack_is_chosen"] == "vertical"
+
+
+def test_the_list_chooses_from_its_width_its_widest_row_and_its_font_on_an_idle(
+    facts: dict,
+) -> None:
+    """Break it forbids (#572): the allocation never reaching the choice (every
+    row stacked in a wide window), the narrowest row's line taken instead of
+    the widest (585 px would go into a line: 585 - 12 - 84 >= 320), the gap
+    inside a group (8 px) taken for the gap between text and buttons (585 px
+    would go into a line: 585 - 8 - 254 >= 320), the choice made inside the
+    allocation instead of on an idle, or two allocations queuing two idles.
+    586 px is the threshold the stand-in's widths give."""
+    line, stack = ["horizontal", "horizontal"], ["vertical", "vertical"]
+    assert facts["allocated"] == [
+        [586, {"queued": 1, "before_the_idle": stack, "after_the_idle": line}],
+        [585, {"queued": 1, "before_the_idle": line, "after_the_idle": stack}],
+        [500, {"queued": 0, "before_the_idle": stack, "after_the_idle": stack}],
+        [586, {"queued": 1, "before_the_idle": stack, "after_the_idle": line}],
+        [400, {"queued": 1, "before_the_idle": line, "after_the_idle": stack}],
+    ]
+
+
+def test_a_facts_line_wider_than_the_room_moves_the_threshold_to_its_own_width(
+    facts: dict,
+) -> None:
+    """Break it forbids (#575): the list deciding from the forty characters
+    alone, which put the buttons in a line at 611 px (611 - 12 - 254 = 345 >=
+    320) while the translated row's 346 px facts line wrapped beside them; or
+    the facts line measured on the first row only (its 266 px is under the
+    room), or on the narrowest row instead of the widest.  612 px is the
+    threshold the stand-in's widths give."""
+    line, stack = ["horizontal", "horizontal"], ["vertical", "vertical"]
+    assert facts["allocated_with_a_translation"] == [
+        [611, {"queued": 0, "before_the_idle": stack, "after_the_idle": stack}],
+        [612, {"queued": 1, "before_the_idle": stack, "after_the_idle": line}],
+        [611, {"queued": 1, "before_the_idle": line, "after_the_idle": stack}],
+    ]
+
+
+def test_the_facts_line_moves_whole_items_and_never_stretches_a_tag(facts: dict) -> None:
+    """Breaks it forbids (#575): the facts line left a plain horizontal box, which
+    cannot wrap between items and so holds the row wider than the list in a
+    narrow window; its items left wrapping, which breaks the date (`2026-12-02`
+    / `14:59`) over two lines; the tags left to fill the line's height, which
+    draws them as tall pills when a neighbour wraps; the flow box left to fill
+    the column, which spreads a line's spare width into its items and so
+    stretches the tags sideways; an item left to fill its place, which once
+    the line wraps into columns draws a tag as wide as the fact above or
+    below it; or the flow box left able to take the keyboard or select an
+    item, which would put a tab stop on every fact."""
+    first, second = facts["facts_line"]
+    assert first["items"] == ["2026-12-02 14:59", "sv", "cleaned"]
+    assert second["items"] == ["2026-12-02 14:58", "sv → en", "translated"]
+    for line in (first, second):
+        assert line["halign"] == "start"
+        assert line["can_focus"] is False
+        assert line["selection"] == "none"
+        assert line["gaps"] == [8, 4]
+        assert "tersio-facts" in line["classes"]
+        assert line["items_wrap"] == [False, False, False]
+        assert line["items_valign"] == ["center", "center", "center"]
+        assert line["items_halign"] == ["start", "start", "start"]
+
+
+def test_in_a_line_the_play_failure_words_sit_under_the_line_not_inside_it(
+    facts: dict,
+) -> None:
+    """Break it forbids (#572): the play-failure words appended to the button
+    line, where they would stand beside *Play* as one more item and widen the
+    line, instead of below it in the row's right-hand column.  Also red if a row
+    drawn while the list stands in a line is drawn stacked, or if the words do
+    not wrap within the line's width, right-aligned.  Going back to the stack
+    puts the words back as they were drawn before #572."""
+    seen = facts["failure_in_a_line"]
+    assert seen["line_orientation"] == "horizontal"
+    assert seen["words_inside_the_line"] is False
+    assert seen["line_then_words_in_one_column"] is True
+    assert seen["column_orientation"] == "vertical"
+    assert seen["words_wrap"] is True
+    assert seen["words_kept_to_the_line"] == 1
+    assert seen["words_to_the_right"] == 1.0
+    assert facts["failure_back_in_the_stack"] == {
+        "words_to_the_left": 0.0,
+        "words_as_wide_as_they_need": -1,
+    }
+
+
 def test_the_two_presses_reach_the_part_with_the_stamp_of_the_row_pressed(
     facts: dict,
 ) -> None:
@@ -1115,3 +1345,71 @@ def test_the_profiles_still_open_at_the_profiles(facts: dict) -> None:
 def test_the_rows_style_is_put_on_the_display(facts: dict) -> None:
     (css,) = set(facts["styles"])
     assert ".tersio-history-row " in css
+
+
+# ---------------------------------------------------------------------------
+# A loop that would not run the press (#578)
+# ---------------------------------------------------------------------------
+
+
+def test_a_copy_pressed_after_the_loop_stopped_says_so(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    """A loop that is neither running nor closed takes the work and never runs
+    it.  Break it catches: the ``is_running`` question left out, so only a closed
+    loop is noticed."""
+    stopped = asyncio.new_event_loop()
+    try:
+        made = _World(tmp_path, stopped)
+        made.write(_line(EARLIER, "the sentence"))
+        made.part.refresh()
+
+        with caplog.at_level(logging.ERROR, logger="tersio.history_window"):
+            made.part.copy(_stamp(EARLIER))
+
+        assert made.part.snapshot().notice == history_window.NOT_RUNNING
+        (error,) = [r for r in caplog.records if r.levelno == logging.ERROR]
+        assert "has stopped" in error.getMessage()
+        assert made.copied == []
+    finally:
+        stopped.close()
+
+
+@pytest.mark.parametrize("closed", [False, True], ids=["stopped", "closed"])
+def test_a_press_on_a_loop_that_cannot_take_it_makes_no_coroutine(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, closed: bool
+) -> None:
+    """Break it catches: the coroutine made before the loop is asked, which
+    leaves one nobody awaits; or the work handed to the loop all the same."""
+    loop = asyncio.new_event_loop()
+    if closed:
+        loop.close()
+    handed: "list[object]" = []
+    asked_to_make: "list[bool]" = []
+
+    def recorder(coroutine, _loop):  # noqa: ANN001, ANN202
+        handed.append(coroutine)
+        coroutine.close()
+        return concurrent.futures.Future()
+
+    async def work() -> None:
+        pass
+
+    def make_work():  # noqa: ANN202
+        asked_to_make.append(True)
+        return work()
+
+    try:
+        made = _World(tmp_path, loop)
+        made.write(_line(EARLIER, "the sentence"))
+        made.part.refresh()
+        monkeypatch.setattr(asyncio, "run_coroutine_threadsafe", recorder)
+
+        made.part.copy(_stamp(EARLIER))
+        assert handed == []
+
+        made.part._on_the_loop(make_work, lambda _failure: None)
+        assert asked_to_make == []
+        assert handed == []
+    finally:
+        loop.close()
